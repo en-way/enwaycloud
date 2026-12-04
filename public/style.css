@@ -1880,9 +1880,51 @@ body.has-selection .fab-add {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  align-self: stretch;
+}
+
+.text-reader-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: #F5F6F8;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-wrap: wrap;
+}
+
+.text-toolbar-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.text-reader-toolbar .btn.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(0, 122, 255, 0.24);
+}
+
+.text-font-indicator {
+  font-size: 12px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  min-width: 34px;
+  text-align: center;
+}
+
+.text-reader-scroll {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   padding: 16px;
-  align-self: stretch;
+  background: var(--bg-surface);
 }
 
 .preview-text-wrap pre {
@@ -1893,6 +1935,11 @@ body.has-selection .fab-add {
   color: var(--text-primary);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.preview-text-wrap pre.is-nowrap {
+  white-space: pre;
+  word-break: normal;
 }
 
 .preview-pdf {
@@ -2115,6 +2162,17 @@ body.has-selection .fab-add {
   z-index: 10;
 }
 
+.pdf-controls-pill .btn-icon {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pdf-page-jump-slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .pdf-page-indicator {
   font-size: 13px;
   font-weight: 600;
@@ -2125,6 +2183,39 @@ body.has-selection .fab-add {
   text-align: center;
 }
 
+.pdf-page-indicator-btn {
+  padding: 3px 8px;
+  border-radius: 8px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.pdf-page-indicator-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--accent);
+}
+
+.pdf-page-jump-input {
+  width: 62px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: #FFFFFF;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(0, 122, 255, 0.16);
+}
+
+.pdf-page-jump-input::-webkit-outer-spin-button,
+.pdf-page-jump-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
 .pdf-divider {
   width: 1px;
   height: 16px;
@@ -2133,21 +2224,38 @@ body.has-selection .fab-add {
   flex-shrink: 0;
 }
 
-/* Word 预览 (docx-preview 纯浅色纸张拟物) */
-.preview-docx-wrap {
+/* Word 预览 (docx-preview 纯浅色纸张 + 自适应缩放容器) */
+.preview-docx-shell {
+  position: relative;
   width: 100%;
   height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #EEF0F4;
+}
+
+.preview-docx-wrap {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
   max-height: none;
   display: block;
   overflow: auto;
   -webkit-overflow-scrolling: touch;
   background: #EEF0F4;
-  padding: 20px 16px calc(24px + env(safe-area-inset-bottom));
+  padding: 20px 16px calc(84px + env(safe-area-inset-bottom));
+}
+
+.docx-scale-stage {
+  margin: 0 auto;
+  overflow: hidden;
 }
 
 .preview-docx-wrap .docx-wrapper {
   background: transparent !important;
   padding: 0 !important;
+  display: block !important;
 }
 
 .preview-docx-wrap .docx-wrapper > section.docx {
@@ -2160,7 +2268,7 @@ body.has-selection .fab-add {
   box-sizing: border-box;
 }
 
-/* Excel 预览 (纯浅色表格 + 粘性表头) */
+/* Excel 预览 (纯浅色表格 + Sheet 标签与实时检索 + 粘性表头) */
 .preview-xlsx-wrap {
   width: 100%;
   height: 100%;
@@ -2171,14 +2279,47 @@ body.has-selection .fab-add {
   overflow: hidden;
 }
 
-.xlsx-sheet-tabs {
+.xlsx-header-bar {
   flex-shrink: 0;
   display: flex;
-  gap: 6px;
-  padding: 10px 16px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
   background: #F5F6F8;
   border-bottom: 1px solid rgba(15, 23, 42, 0.08);
+  flex-wrap: wrap;
+}
+
+.xlsx-sheet-tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
   overflow-x: auto;
+}
+
+.xlsx-search-wrap {
+  flex-shrink: 0;
+}
+
+.xlsx-search-input {
+  width: 210px;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: #FFFFFF;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.xlsx-search-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.14);
 }
 
 .xlsx-sheet-tab {
@@ -2317,12 +2458,20 @@ body.has-selection .fab-add {
 }
 
 .zip-entry-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   font-size: 12px;
   color: #6E6E73;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   margin-left: 12px;
+  flex-shrink: 0;
+}
+
+.zip-entry-dl-btn {
+  font-family: var(--font-family);
 }
 
 /* 预览中通用加载提示 */
@@ -2347,7 +2496,17 @@ body.has-selection .fab-add {
     gap: 4px;
   }
   .preview-docx-wrap {
-    padding: 12px 10px calc(20px + env(safe-area-inset-bottom));
+    padding: 12px 8px calc(76px + env(safe-area-inset-bottom));
+  }
+  .xlsx-header-bar {
+    padding: 8px 10px;
+  }
+  .xlsx-search-wrap,
+  .xlsx-search-input {
+    width: 100%;
+  }
+  .zip-entry-date {
+    display: none;
   }
 }
 
@@ -2598,6 +2757,54 @@ body.has-selection .fab-add {
 
   .toast {
     max-width: 100%;
+  }
+}
+
+@media (max-width: 768px) {
+  #preview-modal .preview-header {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+  }
+
+  #preview-modal .preview-row-top,
+  #preview-modal .preview-row-bottom {
+    display: contents;
+  }
+
+  #preview-modal .preview-filename {
+    order: 1;
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+  }
+
+  #preview-modal .preview-meta-group {
+    display: none;
+  }
+
+  #preview-modal .preview-actions {
+    order: 2;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  #preview-modal .preview-actions .btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 8px;
+  }
+
+  #preview-modal .preview-action-label {
+    display: none;
+  }
+
+  #preview-modal .preview-close-btn {
+    order: 3;
+    width: 32px;
+    height: 32px;
   }
 }
 

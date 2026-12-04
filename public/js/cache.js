@@ -60,9 +60,62 @@ export function saveDirCacheToStorage() {
   } catch (_) {}
 }
 
+const STORAGE_PDF_PROGRESS_KEY = 'r2_pdf_progress_v1';
+const MAX_PDF_PROGRESS_ITEMS = 50;
+
 export const textPreviewCache = new Map(); // key -> text content
 export const heicPreviewCache = new Map(); // key -> ObjectUrl (LRU <= MAX_HEIC_CACHE_ITEMS)
 export const xlsxPreviewCache = new Map(); // key -> ArrayBuffer
+
+function loadPdfProgressMap() {
+  try {
+    const raw = localStorage.getItem(STORAGE_PDF_PROGRESS_KEY);
+    if (!raw) return new Map();
+    const parsed = JSON.parse(raw);
+    const entries = Array.isArray(parsed)
+      ? parsed
+      : (parsed && typeof parsed === 'object' ? Object.entries(parsed) : []);
+    const map = new Map();
+    for (const [k, v] of entries) {
+      if (typeof k === 'string' && Number.isInteger(v) && v >= 1) {
+        map.set(k, v);
+      }
+    }
+    return map;
+  } catch (_) {
+    return new Map();
+  }
+}
+
+export function getPdfProgress(key) {
+  if (!key || typeof key !== 'string') return null;
+  const map = loadPdfProgressMap();
+  const page = map.get(key);
+  if (!Number.isInteger(page) || page < 1) return null;
+  // 命中后刷新 LRU 顺序
+  map.delete(key);
+  map.set(key, page);
+  try {
+    localStorage.setItem(STORAGE_PDF_PROGRESS_KEY, JSON.stringify(Array.from(map.entries())));
+  } catch (_) {}
+  return page;
+}
+
+export function setPdfProgress(key, pageNum) {
+  if (!key || typeof key !== 'string') return;
+  const page = Number(pageNum);
+  if (!Number.isInteger(page) || page < 1) return;
+  const map = loadPdfProgressMap();
+  map.delete(key);
+  map.set(key, page);
+  while (map.size > MAX_PDF_PROGRESS_ITEMS) {
+    const oldestKey = map.keys().next().value;
+    map.delete(oldestKey);
+  }
+  try {
+    localStorage.setItem(STORAGE_PDF_PROGRESS_KEY, JSON.stringify(Array.from(map.entries())));
+  } catch (_) {}
+}
 
 export function getHeicCache(key) {
   if (!heicPreviewCache.has(key)) return null;
@@ -169,6 +222,7 @@ export function clearDirCache() {
     localStorage.removeItem(STORAGE_CACHE_KEY);
     localStorage.removeItem(STORAGE_TREE_KEY);
     localStorage.removeItem(STORAGE_USAGE_KEY);
+    localStorage.removeItem(STORAGE_PDF_PROGRESS_KEY);
     // 顺手清理旧版 sessionStorage 残留
     sessionStorage.removeItem(STORAGE_CACHE_KEY);
     sessionStorage.removeItem(STORAGE_TREE_KEY);

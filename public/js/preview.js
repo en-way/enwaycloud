@@ -22,6 +22,8 @@ import {
   getHeicCache,
   setHeicCache,
   xlsxPreviewCache,
+  getPdfProgress,
+  setPdfProgress,
   optimisticRemoveItems,
 } from './cache.js';
 import { getCurrentOrderedFiles } from './ui.js';
@@ -88,7 +90,7 @@ function renderPreviewFallback(file, iconType, title, desc, isError = false) {
   dom.previewBody.querySelector('#btn-modal-dl')?.addEventListener('click', () => downloadFile(file.key));
 }
 
-// ─── PDF Range 流式按页预览 ────────────────────────────────────────────────────
+// ─── PDF Range 流式按页预览（适应屏宽 / 页码输入跳转 / 记忆进度 / 边缘手势翻页） ─
 async function renderPdfPreview(file, mediaUrl, sessionId) {
   dom.previewBody.innerHTML = `
     <div class="preview-loading-tip">
@@ -99,9 +101,11 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
   let loadingTask = null;
   let pdfDoc = null;
   let keydownHandler = null;
+  let cleanupTouch = null;
 
   currentPreviewCleanup = () => {
     if (keydownHandler) window.removeEventListener('keydown', keydownHandler);
+    if (cleanupTouch) cleanupTouch();
     try { loadingTask?.destroy?.(); } catch (_) {}
     try { pdfDoc?.destroy?.(); } catch (_) {}
   };
@@ -126,9 +130,10 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
       return;
     }
 
-    let currentPageNum = 1;
     const totalPages = pdfDoc.numPages;
-    let currentScale = 1.25;
+    const savedPage = getPdfProgress(file.key);
+    let currentPageNum = (savedPage && savedPage >= 1 && savedPage <= totalPages) ? savedPage : 1;
+    let currentScale = 1.0;
     let isRendering = false;
     let pendingPageNum = null;
 
@@ -139,7 +144,9 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
         </div>
         <div class="pdf-controls-pill">
           <button class="btn-icon" id="btn-pdf-prev" type="button" title="上一页" ${currentPageNum <= 1 ? 'disabled' : ''}>◀</button>
-          <span class="pdf-page-indicator" id="pdf-page-indicator">${currentPageNum} / ${totalPages}</span>
+          <span class="pdf-page-jump-slot" id="pdf-page-jump-slot">
+            <button class="pdf-page-indicator pdf-page-indicator-btn" id="pdf-page-indicator" type="button" title="点击输入页码跳转">${currentPageNum} / ${totalPages}</button>
+          </span>
           <button class="btn-icon" id="btn-pdf-next" type="button" title="下一页" ${currentPageNum >= totalPages ? 'disabled' : ''}>▶</button>
           <div class="pdf-divider"></div>
           <button class="btn-icon" id="btn-pdf-zoom-out" type="button" title="缩小">-</button>
@@ -151,12 +158,29 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
     const canvas = dom.previewBody.querySelector('#pdf-canvas');
     const ctx = canvas.getContext('2d');
     const wrap = dom.previewBody.querySelector('#pdf-canvas-wrap');
+    const jumpSlot = dom.previewBody.querySelector('#pdf-page-jump-slot');
     const indicator = dom.previewBody.querySelector('#pdf-page-indicator');
     const btnPrev = dom.previewBody.querySelector('#btn-pdf-prev');
     const btnNext = dom.previewBody.querySelector('#btn-pdf-next');
     const btnZoomOut = dom.previewBody.querySelector('#btn-pdf-zoom-out');
     const btnZoomIn = dom.previewBody.querySelector('#btn-pdf-zoom-in');
     const btnFit = dom.previewBody.querySelector('#btn-pdf-fit');
+
+    async function computeFitWidthScale(pageNum, clampDesktopMax = false) {
+      const page = await pdfDoc.getPage(pageNum);
+      const vp = page.getViewport({ scale: 1 });
+      const pad = window.innerWidth <= 768 ? 36 : 40;
+      const availW = Math.max(200, (wrap.clientWidth || window.innerWidth) - pad);
+      if (vp.width <= 0) return 1.0;
+      const rawScale = availW / vp.width;
+      const maxScale = clampDesktopMax && window.innerWidth >= 900 ? 1.5 : 2.5;
+      return Math.max(0.4, Math.min(maxScale, +rawScale.toFixed(3)));
+    }
+
+    try {
+      currentScale = await computeFitWidthScale(currentPageNum, true);
+    } catch (_) {}
+    if (!isPreviewSessionActive(sessionId)) return;
 
     async function renderPage(num) {
       if (!isPreviewSessionActive(sessionId)) return;
@@ -185,6 +209,7 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
         indicator.textContent = `${num} / ${totalPages}`;
         btnPrev.disabled = num <= 1;
         btnNext.disabled = num >= totalPages;
+        setPdfProgress(file.key, num);
       } catch (renderErr) {
         if (isPreviewSessionActive(sessionId)) {
           console.error('PDF page render error:', renderErr);
@@ -207,51 +232,127 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
       }
     }
 
+    indicator.addEventListener('click', () => {
+      if (jumpSlot.querySelector('.pdf-page-jump-input')) return;
+      indicator.hidden = true;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'pdf-page-jump-input';
+      input.min = '1';
+      input.max = String(totalPages);
+      input.value = String(currentPageNum);
+      input.setAttribute('aria-label', '输入跳转页码');
+      jumpSlot.appendChild(input);
+      input.focus();
+      input.select();
+
+      let committed = false;
+      const finishJump = apply => {
+        if (committed) return;
+        committed = true;
+        if (apply) {
+          const val = Number.parseInt(input.value, 10);
+          if (Number.isInteger(val) && val >= 1 && val <= totalPages && val !== currentPageNum) {
+            currentPageNum = val;
+            wrap.scrollTop = 0;
+            queueRenderPage(currentPageNum);
+          }
+        }
+        input.remove();
+        indicator.hidden = false;
+      };
+
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finishJump(true);
+        } else if (e.key === 'Escape') {
+          e.stopPropagation();
+          finishJump(false);
+        }
+      });
+      input.addEventListener('blur', () => finishJump(true));
+    });
+
     btnPrev.addEventListener('click', () => {
       if (currentPageNum <= 1) return;
       currentPageNum--;
+      wrap.scrollTop = 0;
       queueRenderPage(currentPageNum);
     });
 
     btnNext.addEventListener('click', () => {
       if (currentPageNum >= totalPages) return;
       currentPageNum++;
+      wrap.scrollTop = 0;
       queueRenderPage(currentPageNum);
     });
 
     btnZoomIn.addEventListener('click', () => {
       if (currentScale >= 3.0) return;
-      currentScale += 0.25;
+      currentScale = Math.min(3.0, +(currentScale + 0.25).toFixed(2));
       queueRenderPage(currentPageNum);
     });
 
     btnZoomOut.addEventListener('click', () => {
-      if (currentScale <= 0.5) return;
-      currentScale = Math.max(0.5, currentScale - 0.25);
+      if (currentScale <= 0.4) return;
+      currentScale = Math.max(0.4, +(currentScale - 0.25).toFixed(2));
       queueRenderPage(currentPageNum);
     });
 
     btnFit.addEventListener('click', async () => {
       try {
-        const page = await pdfDoc.getPage(currentPageNum);
-        const vp = page.getViewport({ scale: 1 });
-        const wrapWidth = wrap.clientWidth - 48;
-        if (wrapWidth > 0 && vp.width > 0) {
-          currentScale = Math.max(0.4, wrapWidth / vp.width);
-          queueRenderPage(currentPageNum);
-        }
+        currentScale = await computeFitWidthScale(currentPageNum, false);
+        queueRenderPage(currentPageNum);
       } catch (_) {}
     });
 
     keydownHandler = e => {
       if (!isPreviewSessionActive(sessionId)) return;
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
       if (e.key === 'ArrowLeft') {
-        if (currentPageNum > 1) { currentPageNum--; queueRenderPage(currentPageNum); }
+        if (currentPageNum > 1) { currentPageNum--; wrap.scrollTop = 0; queueRenderPage(currentPageNum); }
       } else if (e.key === 'ArrowRight') {
-        if (currentPageNum < totalPages) { currentPageNum++; queueRenderPage(currentPageNum); }
+        if (currentPageNum < totalPages) { currentPageNum++; wrap.scrollTop = 0; queueRenderPage(currentPageNum); }
       }
     };
     window.addEventListener('keydown', keydownHandler);
+
+    // 移动端边缘感知手势翻页：未横向溢出或已到左/右边缘时触发
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchAtLeft = false;
+    let touchAtRight = false;
+    let touchNoOverflow = true;
+    const onTouchStart = e => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      touchNoOverflow = wrap.scrollWidth <= wrap.clientWidth + 2;
+      touchAtLeft = wrap.scrollLeft <= 2;
+      touchAtRight = wrap.scrollLeft + wrap.clientWidth >= wrap.scrollWidth - 2;
+    };
+    const onTouchEnd = e => {
+      if (e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      const dy = e.changedTouches[0].clientY - touchStartY;
+      if (Math.abs(dx) <= 52 || Math.abs(dx) <= Math.abs(dy) * 1.35) return;
+      if (dx > 0 && (touchNoOverflow || touchAtLeft) && currentPageNum > 1) {
+        currentPageNum--;
+        wrap.scrollTop = 0;
+        queueRenderPage(currentPageNum);
+      } else if (dx < 0 && (touchNoOverflow || touchAtRight) && currentPageNum < totalPages) {
+        currentPageNum++;
+        wrap.scrollTop = 0;
+        queueRenderPage(currentPageNum);
+      }
+    };
+    wrap.addEventListener('touchstart', onTouchStart, { passive: true });
+    wrap.addEventListener('touchend', onTouchEnd, { passive: true });
+    cleanupTouch = () => {
+      wrap.removeEventListener('touchstart', onTouchStart);
+      wrap.removeEventListener('touchend', onTouchEnd);
+    };
 
     renderPage(currentPageNum);
   } catch (err) {
@@ -536,6 +637,11 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
     </div>`;
   const stageTip = dom.previewBody.querySelector('#preview-stage-tip');
 
+  let resizeHandler = null;
+  currentPreviewCleanup = () => {
+    if (resizeHandler) window.removeEventListener('resize', resizeHandler);
+  };
+
   try {
     const [, res] = await Promise.all([
       loadScript('/vendor/jszip.min.js'),
@@ -551,17 +657,98 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
     ]);
     if (!isPreviewSessionActive(sessionId)) return;
 
-    const wrap = document.createElement('div');
-    wrap.className = 'preview-docx-wrap';
-    dom.previewBody.innerHTML = '';
-    dom.previewBody.appendChild(wrap);
+    dom.previewBody.innerHTML = `
+      <div class="preview-docx-shell">
+        <div class="preview-docx-wrap" id="preview-docx-wrap">
+          <div class="docx-scale-stage" id="docx-scale-stage"></div>
+        </div>
+        <div class="pdf-controls-pill docx-controls-pill" id="docx-controls-pill">
+          <button class="btn-icon" id="btn-docx-zoom-out" type="button" title="缩小" aria-label="缩小">-</button>
+          <span class="pdf-page-indicator" id="docx-zoom-indicator">100%</span>
+          <button class="btn-icon" id="btn-docx-zoom-in" type="button" title="放大" aria-label="放大">+</button>
+          <div class="pdf-divider"></div>
+          <button class="btn-icon" id="btn-docx-fit" type="button" title="切换适应屏宽与 100%" style="font-size:11px;width:auto;padding:0 8px">适应</button>
+        </div>
+      </div>`;
 
-    await window.docx.renderAsync(blob, wrap, null, {
+    const wrap = dom.previewBody.querySelector('#preview-docx-wrap');
+    const stage = dom.previewBody.querySelector('#docx-scale-stage');
+    const zoomIndicator = dom.previewBody.querySelector('#docx-zoom-indicator');
+    const btnZoomOut = dom.previewBody.querySelector('#btn-docx-zoom-out');
+    const btnZoomIn = dom.previewBody.querySelector('#btn-docx-zoom-in');
+    const btnFit = dom.previewBody.querySelector('#btn-docx-fit');
+
+    await window.docx.renderAsync(blob, stage, null, {
       className: 'docx',
       inWrapper: true,
       ignoreWidth: false,
       ignoreHeight: false,
       breakPages: true,
+    });
+    if (!isPreviewSessionActive(sessionId)) return;
+
+    const docxWrapper = stage.querySelector('.docx-wrapper');
+    const firstSection = stage.querySelector('.docx-wrapper > section.docx');
+    const naturalWidth = Math.max(320, firstSection?.offsetWidth || docxWrapper?.scrollWidth || 794);
+    const naturalHeight = docxWrapper?.scrollHeight || stage.scrollHeight || 0;
+
+    let fitMode = true;
+    let currentScale = 1;
+
+    function getFitScale() {
+      const pad = window.innerWidth <= 768 ? 16 : 32;
+      const availW = Math.max(240, (wrap.clientWidth || window.innerWidth) - pad);
+      return availW < naturalWidth ? Math.max(0.25, +(availW / naturalWidth).toFixed(3)) : 1;
+    }
+
+    function applyDocxScale() {
+      if (!docxWrapper) return;
+      const fitScale = getFitScale();
+      if (fitMode) {
+        currentScale = fitScale;
+      }
+      docxWrapper.style.width = `${naturalWidth}px`;
+      docxWrapper.style.transformOrigin = 'top left';
+      docxWrapper.style.transform = `scale(${currentScale})`;
+      stage.style.width = `${Math.ceil(naturalWidth * currentScale)}px`;
+      if (naturalHeight > 0) {
+        stage.style.height = `${Math.ceil(naturalHeight * currentScale)}px`;
+      }
+      zoomIndicator.textContent = `${Math.round(currentScale * 100)}%`;
+      btnFit.textContent = (fitMode && fitScale < 0.99) ? '100%' : '适应';
+    }
+
+    btnZoomOut?.addEventListener('click', () => {
+      fitMode = false;
+      currentScale = Math.max(0.3, +(currentScale - 0.15).toFixed(2));
+      applyDocxScale();
+    });
+
+    btnZoomIn?.addEventListener('click', () => {
+      fitMode = false;
+      currentScale = Math.min(2.0, +(currentScale + 0.15).toFixed(2));
+      applyDocxScale();
+    });
+
+    btnFit?.addEventListener('click', () => {
+      const fitScale = getFitScale();
+      if (fitMode && fitScale < 0.99) {
+        fitMode = false;
+        currentScale = 1;
+      } else {
+        fitMode = true;
+      }
+      applyDocxScale();
+    });
+
+    resizeHandler = () => {
+      if (!isPreviewSessionActive(sessionId)) return;
+      if (fitMode) applyDocxScale();
+    };
+    window.addEventListener('resize', resizeHandler);
+
+    requestAnimationFrame(() => {
+      if (isPreviewSessionActive(sessionId)) applyDocxScale();
     });
   } catch (err) {
     if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
@@ -610,51 +797,94 @@ async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
 
     dom.previewBody.innerHTML = `
       <div class="preview-xlsx-wrap">
-        <div class="xlsx-sheet-tabs" id="xlsx-sheet-tabs"></div>
+        <div class="xlsx-header-bar">
+          <div class="xlsx-sheet-tabs" id="xlsx-sheet-tabs"></div>
+          <div class="xlsx-search-wrap">
+            <input type="search" id="xlsx-search-input" class="xlsx-search-input" placeholder="筛选当前表格..." aria-label="筛选当前表格" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
         <div class="xlsx-table-container" id="xlsx-table-container"></div>
         <div class="xlsx-table-footer" id="xlsx-table-footer"></div>
       </div>`;
 
     const tabsWrap = dom.previewBody.querySelector('#xlsx-sheet-tabs');
+    const searchInput = dom.previewBody.querySelector('#xlsx-search-input');
     const tableWrap = dom.previewBody.querySelector('#xlsx-table-container');
     const footerWrap = dom.previewBody.querySelector('#xlsx-table-footer');
 
+    const sheetRowsCache = new Map();
+    let activeSheetName = sheetNames[0];
+
+    function renderActiveSheetRows() {
+      const allRows = sheetRowsCache.get(activeSheetName);
+      if (!allRows || allRows.length === 0) {
+        tableWrap.innerHTML = '<div style="padding:20px;color:#6E6E73">该工作表为空</div>';
+        footerWrap.textContent = '共 0 行';
+        return;
+      }
+
+      const headerRow = allRows[0];
+      const dataRows = allRows.slice(1);
+      const query = (searchInput.value || '').trim().toLowerCase();
+      const maxRows = 500;
+
+      const filteredDataRows = query
+        ? dataRows.filter(row => row.some(cell => String(cell != null ? cell : '').toLowerCase().includes(query)))
+        : dataRows;
+
+      const displayDataRows = filteredDataRows.slice(0, maxRows);
+
+      let html = '<table class="xlsx-table"><thead><tr>';
+      headerRow.forEach(cell => {
+        html += `<th>${escapeHtml(String(cell != null ? cell : ''))}</th>`;
+      });
+      html += '</tr></thead><tbody>';
+
+      if (displayDataRows.length === 0) {
+        const colSpan = Math.max(1, headerRow.length);
+        html += `<tr><td colspan="${colSpan}" style="text-align:center;color:#6E6E73;padding:24px">${query ? '未找到匹配的数据行' : '暂无数据行'}</td></tr>`;
+      } else {
+        displayDataRows.forEach(row => {
+          html += '<tr>';
+          row.forEach(cell => {
+            html += `<td>${escapeHtml(String(cell != null ? cell : ''))}</td>`;
+          });
+          html += '</tr>';
+        });
+      }
+      html += '</tbody></table>';
+
+      tableWrap.innerHTML = html;
+
+      if (query) {
+        footerWrap.textContent = filteredDataRows.length > maxRows
+          ? `命中 ${filteredDataRows.length} 行（共 ${dataRows.length} 条数据，仅展示前 ${maxRows} 行）`
+          : `命中 ${filteredDataRows.length} 行（共 ${dataRows.length} 条数据）`;
+      } else {
+        footerWrap.textContent = allRows.length > maxRows
+          ? `当前展示前 ${maxRows} 行（共 ${allRows.length} 行），可使用上方筛选检索全文`
+          : `共 ${allRows.length} 行`;
+      }
+    }
+
     function showSheet(name) {
+      activeSheetName = name;
       tabsWrap.querySelectorAll('.xlsx-sheet-tab').forEach(t => {
         t.classList.toggle('active', t.dataset.name === name);
       });
 
-      const worksheet = workbook.Sheets[name];
-      if (!worksheet) {
-        tableWrap.innerHTML = '<div style="padding:20px;color:#86868b">该工作表为空</div>';
-        footerWrap.textContent = '';
-        return;
+      if (!sheetRowsCache.has(name)) {
+        const worksheet = workbook.Sheets[name];
+        const rows = worksheet ? window.XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' }) : [];
+        sheetRowsCache.set(name, rows);
       }
 
-      const data = window.XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: '' });
-      const maxRows = 500;
-      const displayRows = data.slice(0, maxRows);
-
-      let html = '<table class="xlsx-table"><tbody>';
-      displayRows.forEach((row, rIdx) => {
-        html += '<tr>';
-        const isHeader = rIdx === 0;
-        row.forEach(cell => {
-          const tag = isHeader ? 'th' : 'td';
-          html += `<${tag}>${escapeHtml(String(cell != null ? cell : ''))}</${tag}>`;
-        });
-        html += '</tr>';
-      });
-      html += '</tbody></table>';
-
-      tableWrap.innerHTML = html;
-      footerWrap.textContent = data.length > maxRows
-        ? `当前展示前 ${maxRows} 行（共 ${data.length} 行），如需完整编辑请下载文件`
-        : `共 ${data.length} 行`;
+      renderActiveSheetRows();
     }
 
     sheetNames.forEach((sName, idx) => {
       const tab = document.createElement('button');
+      tab.type = 'button';
       tab.className = `xlsx-sheet-tab ${idx === 0 ? 'active' : ''}`;
       tab.textContent = sName;
       tab.dataset.name = sName;
@@ -662,6 +892,7 @@ async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
       tabsWrap.appendChild(tab);
     });
 
+    searchInput?.addEventListener('input', renderActiveSheetRows);
     showSheet(sheetNames[0]);
   } catch (err) {
     if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
@@ -721,6 +952,7 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
         isDir,
         size,
         date: entry.date,
+        zipEntry: entry,
       });
     });
 
@@ -749,7 +981,7 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
 
     const listWrap = dom.previewBody.querySelector('#zip-list-container');
     let listHtml = '';
-    entries.forEach(e => {
+    entries.forEach((e, idx) => {
       const icon = e.isDir ? renderSvgIcon('folder', 16) : renderSvgIcon(getFileType(e.path), 16);
       const sizeText = e.isDir ? '文件夹' : formatSize(e.size);
       const dateText = e.date ? formatDate(e.date.toISOString()) : '';
@@ -761,15 +993,129 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
           </div>
           <div class="zip-entry-meta">
             <span>${sizeText}</span>
-            ${dateText ? `<span style="margin-left:12px">${dateText}</span>` : ''}
+            ${dateText ? `<span class="zip-entry-date">${dateText}</span>` : ''}
+            ${e.isDir ? '' : `<button type="button" class="btn btn-secondary btn-xs zip-entry-dl-btn" data-zip-idx="${idx}" title="提取下载此文件">下载</button>`}
           </div>
         </div>`;
     });
     listWrap.innerHTML = listHtml;
+
+    listWrap.addEventListener('click', async e => {
+      const btn = e.target.closest('[data-zip-idx]');
+      if (!btn || btn.disabled) return;
+      const entry = entries[Number(btn.dataset.zipIdx)];
+      if (!entry || entry.isDir || !entry.zipEntry) return;
+      btn.disabled = true;
+      const prevText = btn.textContent;
+      btn.textContent = '提取中';
+      try {
+        const entryBlob = await entry.zipEntry.async('blob');
+        const objUrl = URL.createObjectURL(entryBlob);
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = getFileName(entry.path) || 'file';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => {
+          try { URL.revokeObjectURL(objUrl); } catch (_) {}
+        }, 1000);
+      } catch (extractErr) {
+        showToast('提取失败：' + (extractErr?.message || '未知错误'), 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevText;
+      }
+    });
   } catch (err) {
     if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
     renderPreviewFallback(file, 'zip', '压缩包解析失败', err.message, true);
   }
+}
+
+function renderTextPreview(text) {
+  const wrap = document.createElement('div');
+  wrap.className = 'preview-text-wrap';
+  wrap.innerHTML = `
+    <div class="text-reader-toolbar">
+      <div class="text-toolbar-group">
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-text-copy">复制全文</button>
+        <button type="button" class="btn btn-secondary btn-xs is-active" id="btn-text-wrap" aria-pressed="true">自动换行</button>
+      </div>
+      <div class="text-toolbar-group">
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-text-font-dec" title="减小字号" aria-label="减小字号">A-</button>
+        <span class="text-font-indicator" id="text-font-indicator">13px</span>
+        <button type="button" class="btn btn-secondary btn-xs" id="btn-text-font-inc" title="增大字号" aria-label="增大字号">A+</button>
+      </div>
+    </div>
+    <div class="text-reader-scroll">
+      <pre id="text-reader-pre"><code></code></pre>
+    </div>`;
+
+  const pre = wrap.querySelector('#text-reader-pre');
+  const code = pre.querySelector('code');
+  code.textContent = text;
+
+  const btnCopy = wrap.querySelector('#btn-text-copy');
+  const btnWrap = wrap.querySelector('#btn-text-wrap');
+  const btnDec = wrap.querySelector('#btn-text-font-dec');
+  const btnInc = wrap.querySelector('#btn-text-font-inc');
+  const fontIndicator = wrap.querySelector('#text-font-indicator');
+
+  let fontSize = 13;
+  let softWrap = true;
+  let copyTimer = null;
+
+  btnCopy?.addEventListener('click', async () => {
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch (_) {}
+
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (_) {}
+    }
+
+    if (copied) {
+      btnCopy.textContent = '已复制';
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { btnCopy.textContent = '复制全文'; }, 1600);
+    } else {
+      showToast('复制失败，请手动选中复制', 'warning');
+    }
+  });
+
+  btnWrap?.addEventListener('click', () => {
+    softWrap = !softWrap;
+    pre.classList.toggle('is-nowrap', !softWrap);
+    btnWrap.classList.toggle('is-active', softWrap);
+    btnWrap.setAttribute('aria-pressed', String(softWrap));
+  });
+
+  function updateFontSize(nextSize) {
+    fontSize = Math.min(18, Math.max(12, nextSize));
+    pre.style.fontSize = `${fontSize}px`;
+    fontIndicator.textContent = `${fontSize}px`;
+  }
+
+  btnDec?.addEventListener('click', () => updateFontSize(fontSize - 1));
+  btnInc?.addEventListener('click', () => updateFontSize(fontSize + 1));
+
+  dom.previewBody.innerHTML = '';
+  dom.previewBody.appendChild(wrap);
 }
 
 // ─── 入口路由 ──────────────────────────────────────────────────────────────────
@@ -833,15 +1179,7 @@ export async function openPreview(file) {
         '为保障浏览器响应流畅度，超过 2 MB 的大文本暂不直接渲染全文，请下载后在本地查看。'
       );
     } else if (textPreviewCache.has(file.key)) {
-      const wrap = document.createElement('div');
-      wrap.className = 'preview-text-wrap';
-      const pre = document.createElement('pre');
-      const code = document.createElement('code');
-      code.textContent = textPreviewCache.get(file.key);
-      pre.appendChild(code);
-      wrap.appendChild(pre);
-      dom.previewBody.innerHTML = '';
-      dom.previewBody.appendChild(wrap);
+      renderTextPreview(textPreviewCache.get(file.key));
     } else {
       dom.previewBody.innerHTML = '<div class="preview-loading-tip"><div class="spinner-modern"></div><p>正在加载文本内容...</p></div>';
       try {
@@ -850,15 +1188,7 @@ export async function openPreview(file) {
         const text = await res.text();
         textPreviewCache.set(file.key, text);
         if (!isPreviewSessionActive(sessionId)) return;
-        const wrap = document.createElement('div');
-        wrap.className = 'preview-text-wrap';
-        const pre = document.createElement('pre');
-        const code = document.createElement('code');
-        code.textContent = text;
-        pre.appendChild(code);
-        wrap.appendChild(pre);
-        dom.previewBody.innerHTML = '';
-        dom.previewBody.appendChild(wrap);
+        renderTextPreview(text);
       } catch (err) {
         if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
         renderPreviewFallback(file, type, '文本加载失败', err.message, true);
