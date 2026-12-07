@@ -10,6 +10,10 @@ import {
   STORAGE_USAGE_KEY,
   TOTAL_CAPACITY_BYTES,
   MAX_HEIC_CACHE_ITEMS,
+  MAX_TEXT_CACHE_ITEMS,
+  MAX_TEXT_CACHE_BYTES,
+  MAX_XLSX_CACHE_ITEMS,
+  MAX_XLSX_CACHE_BYTES,
   formatSize,
   getFileCategory,
   escapeHtml,
@@ -63,9 +67,80 @@ export function saveDirCacheToStorage() {
 const STORAGE_PDF_PROGRESS_KEY = 'r2_pdf_progress_v1';
 const MAX_PDF_PROGRESS_ITEMS = 50;
 
-export const textPreviewCache = new Map(); // key -> text content
+export const textPreviewCache = new Map(); // key -> { value: string, bytes: number } (LRU <= MAX_TEXT_CACHE_ITEMS & MAX_TEXT_CACHE_BYTES)
 export const heicPreviewCache = new Map(); // key -> ObjectUrl (LRU <= MAX_HEIC_CACHE_ITEMS)
-export const xlsxPreviewCache = new Map(); // key -> ArrayBuffer
+export const xlsxPreviewCache = new Map(); // key -> { value: ArrayBuffer, bytes: number } (LRU <= MAX_XLSX_CACHE_ITEMS & MAX_XLSX_CACHE_BYTES)
+
+let textPreviewCacheBytes = 0;
+let xlsxPreviewCacheBytes = 0;
+
+export function getTextCache(key) {
+  if (!textPreviewCache.has(key)) return null;
+  const entry = textPreviewCache.get(key);
+  textPreviewCache.delete(key);
+  textPreviewCache.set(key, entry);
+  return typeof entry === 'string' ? entry : entry.value;
+}
+
+export function setTextCache(key, text) {
+  if (typeof text !== 'string') return;
+  const bytes = text.length * 2;
+  if (bytes > MAX_TEXT_CACHE_BYTES) return;
+  deleteTextCache(key);
+  textPreviewCache.set(key, { value: text, bytes });
+  textPreviewCacheBytes += bytes;
+  while (textPreviewCache.size > MAX_TEXT_CACHE_ITEMS || textPreviewCacheBytes > MAX_TEXT_CACHE_BYTES) {
+    const oldestKey = textPreviewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteTextCache(oldestKey);
+  }
+}
+
+export function deleteTextCache(key) {
+  if (!textPreviewCache.has(key)) return;
+  const entry = textPreviewCache.get(key);
+  textPreviewCacheBytes = Math.max(0, textPreviewCacheBytes - (entry?.bytes || 0));
+  textPreviewCache.delete(key);
+}
+
+export function clearTextCache() {
+  textPreviewCache.clear();
+  textPreviewCacheBytes = 0;
+}
+
+export function getXlsxCache(key) {
+  if (!xlsxPreviewCache.has(key)) return null;
+  const entry = xlsxPreviewCache.get(key);
+  xlsxPreviewCache.delete(key);
+  xlsxPreviewCache.set(key, entry);
+  return entry instanceof ArrayBuffer ? entry : entry.value;
+}
+
+export function setXlsxCache(key, buffer) {
+  if (!(buffer instanceof ArrayBuffer)) return;
+  const bytes = buffer.byteLength || 0;
+  if (bytes > MAX_XLSX_CACHE_BYTES) return;
+  deleteXlsxCache(key);
+  xlsxPreviewCache.set(key, { value: buffer, bytes });
+  xlsxPreviewCacheBytes += bytes;
+  while (xlsxPreviewCache.size > MAX_XLSX_CACHE_ITEMS || xlsxPreviewCacheBytes > MAX_XLSX_CACHE_BYTES) {
+    const oldestKey = xlsxPreviewCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    deleteXlsxCache(oldestKey);
+  }
+}
+
+export function deleteXlsxCache(key) {
+  if (!xlsxPreviewCache.has(key)) return;
+  const entry = xlsxPreviewCache.get(key);
+  xlsxPreviewCacheBytes = Math.max(0, xlsxPreviewCacheBytes - (entry?.bytes || 0));
+  xlsxPreviewCache.delete(key);
+}
+
+export function clearXlsxCache() {
+  xlsxPreviewCache.clear();
+  xlsxPreviewCacheBytes = 0;
+}
 
 function loadPdfProgressMap() {
   try {
@@ -157,6 +232,8 @@ export function clearHeicCache() {
   heicPreviewCache.clear();
 }
 
+let lastStorageSignature = '';
+
 export function updateStorageUI(usedBytes) {
   if (usedBytes != null) {
     state.totalUsedBytes = Math.max(0, usedBytes);
@@ -165,6 +242,12 @@ export function updateStorageUI(usedBytes) {
     } catch (_) {}
   }
   if (!dom.storageBadge) return;
+  const objsLen = Array.isArray(state.allObjects) ? state.allObjects.length : -1;
+  const sig = `${state.totalUsedBytes}|${objsLen}|${state.allObjects?.[0]?.key || ''}|${state.allObjects?.[objsLen - 1]?.key || ''}`;
+  if (sig === lastStorageSignature && !dom.storageBadge.hidden) {
+    return;
+  }
+  lastStorageSignature = sig;
   dom.storageBadge.hidden = false;
   const pct = Math.min(100, Math.max(0, (state.totalUsedBytes / TOTAL_CAPACITY_BYTES) * 100));
   if (dom.storageBarFill) {
@@ -213,16 +296,19 @@ export function updateStorageUI(usedBytes) {
   }
 }
 
-export function clearDirCache() {
+export function clearDirCache({ clearProgress = false } = {}) {
   dirCache.clear();
-  textPreviewCache.clear();
+  clearTextCache();
   clearHeicCache();
-  xlsxPreviewCache.clear();
+  clearXlsxCache();
+  lastStorageSignature = '';
   try {
     localStorage.removeItem(STORAGE_CACHE_KEY);
     localStorage.removeItem(STORAGE_TREE_KEY);
     localStorage.removeItem(STORAGE_USAGE_KEY);
-    localStorage.removeItem(STORAGE_PDF_PROGRESS_KEY);
+    if (clearProgress) {
+      localStorage.removeItem(STORAGE_PDF_PROGRESS_KEY);
+    }
     // 顺手清理旧版 sessionStorage 残留
     sessionStorage.removeItem(STORAGE_CACHE_KEY);
     sessionStorage.removeItem(STORAGE_TREE_KEY);
@@ -291,14 +377,14 @@ export function optimisticRemoveItems(keys) {
   }
 
   for (const k of removedSet) {
-    textPreviewCache.delete(k);
+    deleteTextCache(k);
     revokeHeicCacheKey(k);
-    xlsxPreviewCache.delete(k);
+    deleteXlsxCache(k);
   }
   keys.forEach(k => {
-    textPreviewCache.delete(k);
+    deleteTextCache(k);
     revokeHeicCacheKey(k);
-    xlsxPreviewCache.delete(k);
+    deleteXlsxCache(k);
   });
 
   state.files = state.files.filter(f => !isRemoved(f.key));
@@ -362,9 +448,9 @@ export function optimisticAddFolder(folderKey) {
 }
 
 export function optimisticAddFile(key, size, mimeType, etag = null) {
-  textPreviewCache.delete(key);
+  deleteTextCache(key);
   revokeHeicCacheKey(key);
-  xlsxPreviewCache.delete(key);
+  deleteXlsxCache(key);
 
   const filePrefix = key.includes('/') ? key.slice(0, key.lastIndexOf('/') + 1) : '';
   const oldFile = (state.allObjects && state.allObjects.find(o => o.key === key))
@@ -405,17 +491,17 @@ export function optimisticAddFile(key, size, mimeType, etag = null) {
 
 export function optimisticMoveItems(mappings) {
   for (const m of mappings) {
-    textPreviewCache.delete(m.from);
+    deleteTextCache(m.from);
     revokeHeicCacheKey(m.from);
-    xlsxPreviewCache.delete(m.from);
+    deleteXlsxCache(m.from);
 
     if (m.isFolder) {
       if (state.allObjects) {
         state.allObjects.forEach(obj => {
           if (obj.key.startsWith(m.from)) {
-            textPreviewCache.delete(obj.key);
+            deleteTextCache(obj.key);
             revokeHeicCacheKey(obj.key);
-            xlsxPreviewCache.delete(obj.key);
+            deleteXlsxCache(obj.key);
             obj.key = m.to + obj.key.slice(m.from.length);
           }
         });

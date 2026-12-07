@@ -99,6 +99,17 @@ button {
   border: none;
 }
 
+:focus-visible {
+  outline: 2px solid rgba(0, 122, 255, 0.55);
+  outline-offset: 2px;
+}
+
+.input:focus-visible,
+.xlsx-search-input:focus-visible,
+.pdf-page-jump-input:focus-visible {
+  outline: none;
+}
+
 input[type="password"]::-ms-reveal,
 input[type="password"]::-ms-clear {
   display: none;
@@ -1249,8 +1260,19 @@ body.has-selection .upload-panel {
   border-bottom: none;
 }
 
-.upload-panel.is-collapsed .upload-list {
-  display: none;
+.upload-list-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.22s var(--ease-out-expo);
+}
+
+.upload-panel.is-collapsed .upload-list-collapse {
+  grid-template-rows: 0fr;
+}
+
+.upload-list-inner {
+  overflow: hidden;
+  min-height: 0;
 }
 
 .upload-panel-toggle {
@@ -1421,7 +1443,7 @@ body.has-selection .upload-panel {
   justify-content: center;
   box-shadow: 0 10px 26px rgba(0, 122, 255, 0.34);
   z-index: 400;
-  transition: transform 0.2s var(--ease-out-expo), bottom 0.22s var(--ease-out-expo), background-color 0.16s ease;
+  transition: transform 0.2s var(--ease-out-expo), opacity 0.18s ease, bottom 0.22s var(--ease-out-expo), background-color 0.16s ease;
 }
 
 .fab-add.is-open {
@@ -1431,7 +1453,9 @@ body.has-selection .upload-panel {
 }
 
 body.has-selection .fab-add {
-  bottom: calc(88px + env(safe-area-inset-bottom));
+  opacity: 0;
+  pointer-events: none;
+  transform: scale(0.78);
 }
 
 .sheet-backdrop {
@@ -1611,6 +1635,15 @@ body.has-selection .fab-add {
   animation: fadeIn 0.18s ease both;
 }
 
+#confirm-modal {
+  z-index: 860;
+}
+
+.modal-overlay.is-closing {
+  pointer-events: none;
+  animation: fadeOut 0.16s ease forwards;
+}
+
 .modal-box {
   width: min(400px, 100%);
   background: var(--bg-surface);
@@ -1619,6 +1652,11 @@ body.has-selection .fab-add {
   padding: 28px 26px 24px;
   box-shadow: var(--shadow-popover);
   animation: modalScaleIn 0.22s var(--ease-out-expo) both;
+}
+
+.modal-overlay.is-closing .modal-box,
+.modal-overlay.is-closing .preview-container {
+  animation: modalScaleOut 0.16s var(--ease-out-expo) forwards;
 }
 
 .modal-icon-badge {
@@ -1664,6 +1702,10 @@ body.has-selection .fab-add {
   width: min(370px, 100%);
   padding: 34px 28px 28px;
   text-align: center;
+}
+
+.login-box.is-shaking {
+  animation: shakeX 0.36s ease;
 }
 
 .login-badge {
@@ -1942,13 +1984,6 @@ body.has-selection .fab-add {
   word-break: normal;
 }
 
-.preview-pdf {
-  width: 100%;
-  height: 100%;
-  border: none;
-  border-radius: 8px;
-}
-
 .toast-container {
   position: fixed;
   top: 18px;
@@ -2014,9 +2049,27 @@ body.has-selection .fab-add {
   to   { opacity: 1; }
 }
 
+@keyframes fadeOut {
+  from { opacity: 1; }
+  to   { opacity: 0; }
+}
+
 @keyframes modalScaleIn {
   from { opacity: 0; transform: scale(0.96); }
   to   { opacity: 1; transform: scale(1); }
+}
+
+@keyframes modalScaleOut {
+  from { opacity: 1; transform: scale(1); }
+  to   { opacity: 0; transform: scale(0.96); }
+}
+
+@keyframes shakeX {
+  0%, 100% { transform: translateX(0); }
+  20%      { transform: translateX(-7px); }
+  40%      { transform: translateX(7px); }
+  60%      { transform: translateX(-5px); }
+  80%      { transform: translateX(4px); }
 }
 
 @keyframes toastIn {
@@ -2510,10 +2563,6 @@ body.has-selection .fab-add {
   }
 }
 
-[hidden] {
-  display: none !important;
-}
-
 /* ─── 17. 双端响应式自适应 (PC >=900px / 手机端 <900px) ────────────────────── */
 .btn-refresh .refresh-icon {
   flex-shrink: 0;
@@ -2597,9 +2646,11 @@ body.has-selection .fab-add {
   }
 
   .workspace-bar {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
   }
 
   .desktop-primary-actions {
@@ -2607,12 +2658,20 @@ body.has-selection .fab-add {
   }
 
   .toolbar-actions {
-    justify-content: space-between;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .file-count {
+    font-size: 11.5px;
+    max-width: 112px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .btn-refresh {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     padding: 0;
   }
 
@@ -2660,6 +2719,19 @@ body.has-selection .fab-add {
 
   .grid-item-checkbox {
     opacity: 1;
+    width: 19px;
+    height: 19px;
+  }
+
+  .grid-item-checkbox::before {
+    content: '';
+    position: absolute;
+    inset: -9px;
+  }
+
+  .grid-card-actions {
+    top: 4px;
+    right: 4px;
   }
 
   .grid-hover-actions {
@@ -2668,6 +2740,9 @@ body.has-selection .fab-add {
 
   .grid-more-btn {
     display: inline-flex;
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
   }
 
   .fab-add {
@@ -2705,7 +2780,7 @@ body.has-selection .fab-add {
   }
 
   body.has-selection .upload-panel {
-    bottom: calc(146px + env(safe-area-inset-bottom));
+    bottom: calc(136px + env(safe-area-inset-bottom));
   }
 
   /* 弹窗自动转 Bottom Sheet */
@@ -2719,8 +2794,34 @@ body.has-selection .fab-add {
     width: 100%;
     max-width: 100%;
     border-radius: 20px 20px 0 0;
-    padding: 22px 18px calc(22px + env(safe-area-inset-bottom));
+    padding: 20px 18px calc(22px + env(safe-area-inset-bottom));
     animation: bottomSheetUp 0.24s var(--ease-out-expo) both;
+  }
+
+  .modal-overlay:not(#login-modal):not(#preview-modal) .modal-box::before {
+    content: '';
+    display: block;
+    width: 38px;
+    height: 4px;
+    border-radius: var(--radius-pill);
+    background: rgba(15, 23, 42, 0.16);
+    margin: -6px auto 14px;
+  }
+
+  .modal-overlay:not(#login-modal):not(#preview-modal) .modal-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .modal-overlay:not(#login-modal):not(#preview-modal) .modal-actions .btn {
+    width: 100%;
+    height: 44px;
+  }
+
+  .modal-overlay.is-closing:not(#login-modal):not(#preview-modal) .modal-box,
+  .modal-overlay.is-closing:not(#login-modal):not(#preview-modal) .modal-box-move {
+    animation: bottomSheetDown 0.16s ease forwards;
   }
 
   /* 预览灯箱全屏安全区适配 */
@@ -2818,6 +2919,11 @@ body.has-selection .fab-add {
   to   { transform: translateY(0); }
 }
 
+@keyframes bottomSheetDown {
+  from { transform: translateY(0); }
+  to   { transform: translateY(100%); }
+}
+
 /* ─── 18. 减弱动态效果无障碍支持 ─────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
@@ -2856,6 +2962,10 @@ body.has-selection .fab-add {
   box-shadow: var(--shadow-card);
   transition: opacity 0.22s ease, transform 0.22s var(--ease-out-expo);
   user-select: none;
+}
+
+.preview-stage-img.is-dragging {
+  transition: opacity 0.22s ease;
 }
 
 .preview-nav-btn {

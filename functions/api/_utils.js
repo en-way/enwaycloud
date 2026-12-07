@@ -111,13 +111,14 @@ function fromBase64Url(str) {
 }
 
 async function getHmacKey(env) {
-  const secretSource = (env && (env.SESSION_SECRET || env.DRIVE_PASSWORD)) || '';
-  if (!secretSource) {
+  const sessionSecret = (env && typeof env.SESSION_SECRET === 'string') ? env.SESSION_SECRET : '';
+  const drivePassword = (env && typeof env.DRIVE_PASSWORD === 'string') ? env.DRIVE_PASSWORD : '';
+  if (!sessionSecret && !drivePassword) {
     throw new Error('Missing SESSION_SECRET or DRIVE_PASSWORD');
   }
   const keyMaterial = await crypto.subtle.digest(
     'SHA-256',
-    encoder.encode(`enwaycloud-session-v1:${secretSource}`)
+    encoder.encode(`enwaycloud-session-v2:${sessionSecret}:${drivePassword}`)
   );
   return crypto.subtle.importKey(
     'raw',
@@ -223,6 +224,22 @@ export function buildSessionCookie(token, requestUrl, maxAge = DEFAULT_SESSION_T
  */
 export function buildClearSessionCookie(requestUrl) {
   return buildSessionCookie('', requestUrl, 0);
+}
+
+/**
+ * 比对 If-None-Match 与 ETag（支持弱校验 W/ 前缀、多值列表与 * 通配符）
+ * @param {string|null} ifNoneMatch
+ * @param {string|null} etag
+ * @returns {boolean}
+ */
+export function isEtagMatch(ifNoneMatch, etag) {
+  if (!ifNoneMatch || !etag) return false;
+  const trimmed = ifNoneMatch.trim();
+  if (trimmed === '*') return true;
+  const normalize = v => v.trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
+  const target = normalize(etag);
+  if (!target) return false;
+  return trimmed.split(',').some(part => normalize(part) === target);
 }
 
 export { SESSION_COOKIE_NAME, DEFAULT_SESSION_TTL };

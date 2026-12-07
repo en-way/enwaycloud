@@ -3,7 +3,7 @@
  */
 
 import { API, DIR_CACHE_TTL } from './js/config.js';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage } from './js/state.js';
+import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js';
 import { apiFetch, showToast } from './js/api.js';
 import {
   dirCache,
@@ -29,6 +29,7 @@ import {
 import { openPreview, closePreview } from './js/preview.js';
 import './js/upload.js';
 import {
+  closeMkdirModal,
   closeRenameModal,
   closeMoveModal,
   runSingleItemAction,
@@ -95,7 +96,7 @@ function showLogin() {
 
 window.addEventListener('auth:unauthorized', () => {
   if (!dom.app.hidden) {
-    clearDirCache();
+    clearDirCache({ clearProgress: true });
     state.currentPrefix = '';
     state.files = [];
     state.folders = [];
@@ -136,6 +137,12 @@ dom.loginForm.addEventListener('submit', async e => {
       const data = await res.json().catch(() => ({}));
       dom.loginError.textContent = data.message || '密码错误，请重新输入';
       dom.loginError.hidden = false;
+      const loginBox = dom.loginModal?.querySelector('.login-box');
+      if (loginBox) {
+        loginBox.classList.remove('is-shaking');
+        void loginBox.offsetWidth;
+        loginBox.classList.add('is-shaking');
+      }
       dom.passwordInput.select();
     }
   } catch (_) {
@@ -162,7 +169,7 @@ async function handleLogout() {
   try {
     await apiFetch(API.auth, { method: 'DELETE' });
   } catch (_) {}
-  clearDirCache();
+  clearDirCache({ clearProgress: true });
   state.currentPrefix = '';
   state.files = [];
   state.folders = [];
@@ -240,7 +247,7 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
     try {
       const res = await apiFetch(reqUrl);
       if (res.status === 401 || res.status === 503) {
-        clearDirCache();
+        clearDirCache({ clearProgress: true });
         showLogin();
         if (res.status === 503) {
           dom.loginError.textContent = '服务端尚未完成访问密码配置，请联系管理员';
@@ -337,15 +344,16 @@ dom.btnRefresh.addEventListener('click', () => {
 // ─── 键盘快捷键支持 ────────────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    if (!dom.previewModal.hidden) { closePreview(); return; }
-    if (!dom.renameModal.hidden)  { closeRenameModal(); return; }
-    if (!dom.moveModal.hidden)    { closeMoveModal(); return; }
-    if (!dom.mkdirModal.hidden)   { dom.mkdirModal.hidden = true; return; }
-    if (!dom.confirmModal.hidden) { dom.btnConfirmCancel?.click(); return; }
-    if (isRowSheetOpen())         { closeRowSheet(); return; }
-    if (isFabMenuOpen())          { closeFabMenu(); return; }
-    if (isDrawerOpen())           { closeDrawer(); return; }
-    if (state.selectedKeys.size > 0) { clearSelection(); return; }
+    // 严格按视觉层级从顶到底响应：二次确认弹窗始终最高优先，杜绝误关底层预览弹窗
+    if (isModalVisible(dom.confirmModal)) { dom.btnConfirmCancel?.click(); return; }
+    if (isModalVisible(dom.renameModal))  { closeRenameModal(); return; }
+    if (isModalVisible(dom.moveModal))    { closeMoveModal(); return; }
+    if (isModalVisible(dom.mkdirModal))   { closeMkdirModal(); return; }
+    if (isModalVisible(dom.previewModal)) { closePreview(); return; }
+    if (isRowSheetOpen())                 { closeRowSheet(); return; }
+    if (isFabMenuOpen())                  { closeFabMenu(); return; }
+    if (isDrawerOpen())                   { closeDrawer(); return; }
+    if (state.selectedKeys.size > 0)      { clearSelection(); return; }
   }
   if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r' && !e.shiftKey)) {
     if (!dom.app.hidden) {

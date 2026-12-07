@@ -4,7 +4,7 @@
  */
 
 import { API, escapeHtml, getFileName } from './config.js';
-import { dom } from './state.js';
+import { dom, openOverlayModal, closeOverlayModal } from './state.js';
 
 export function buildMediaUrl(key, version) {
   const url = new URL(API.file, location.origin);
@@ -72,7 +72,7 @@ export function showConfirm(title, message) {
   return new Promise(resolve => {
     dom.confirmTitle.textContent = title;
     dom.confirmMessage.textContent = message;
-    dom.confirmModal.hidden = false;
+    openOverlayModal(dom.confirmModal);
 
     const onOk = () => { cleanup(); resolve(true); };
     const onCancel = () => { cleanup(); resolve(false); };
@@ -82,7 +82,7 @@ export function showConfirm(title, message) {
 
     function cleanup() {
       if (activeConfirmCancel === onCancel) activeConfirmCancel = null;
-      dom.confirmModal.hidden = true;
+      closeOverlayModal(dom.confirmModal);
       dom.btnConfirmOk.removeEventListener('click', onOk);
       dom.btnConfirmCancel.removeEventListener('click', onCancel);
       dom.confirmModal.removeEventListener('click', onBackdrop);

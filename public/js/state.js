@@ -173,6 +173,7 @@ export const dom = {
   mkdirInput:         $('mkdir-input'),
   mkdirError:         $('mkdir-error'),
   btnMkdirCancel:     $('btn-mkdir-cancel'),
+  btnMkdirSubmit:     $('btn-mkdir-submit'),
 
   confirmModal:       $('confirm-modal'),
   confirmTitle:       $('confirm-title'),
@@ -198,3 +199,80 @@ export const dom = {
 
   toastContainer:     $('toast-container'),
 };
+
+// ─── 统一弹窗显隐动效与无漂移背景滚动锁管理 ───────────────────────────────────
+const modalCloseTimers = new WeakMap();
+
+export function isModalVisible(modalEl) {
+  return Boolean(modalEl && !modalEl.hidden && !modalEl.classList?.contains('is-closing'));
+}
+
+export function syncBodyScrollLock() {
+  if (typeof document === 'undefined' || !document.body) return;
+  const anyOverlayOpen =
+    isModalVisible(dom.previewModal) ||
+    isModalVisible(dom.confirmModal) ||
+    isModalVisible(dom.mkdirModal) ||
+    isModalVisible(dom.renameModal) ||
+    isModalVisible(dom.moveModal) ||
+    Boolean(dom.sidebar && dom.sidebar.classList?.contains('drawer-open')) ||
+    Boolean(dom.rowSheet && dom.rowSheet.classList?.contains('is-open')) ||
+    Boolean(dom.fabMenu && dom.fabMenu.classList?.contains('is-open'));
+  document.body.style.overflow = anyOverlayOpen ? 'hidden' : '';
+}
+
+export function openOverlayModal(modalEl) {
+  if (!modalEl) return;
+  const prevTimer = modalCloseTimers.get(modalEl);
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+    modalCloseTimers.delete(modalEl);
+  }
+  modalEl.classList?.remove('is-closing');
+  modalEl.hidden = false;
+  syncBodyScrollLock();
+}
+
+export function closeOverlayModal(modalEl, onClosed) {
+  if (!modalEl) {
+    if (typeof onClosed === 'function') onClosed();
+    return;
+  }
+  if (modalEl.hidden) {
+    modalEl.classList?.remove('is-closing');
+    syncBodyScrollLock();
+    if (typeof onClosed === 'function') onClosed();
+    return;
+  }
+  const prevTimer = modalCloseTimers.get(modalEl);
+  if (prevTimer) {
+    clearTimeout(prevTimer);
+    modalCloseTimers.delete(modalEl);
+  }
+
+  const hasClassList = Boolean(modalEl.classList);
+  const reduced = !hasClassList || (typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const duration = reduced ? 0 : 170;
+
+  if (duration === 0) {
+    modalEl.classList?.remove('is-closing');
+    modalEl.hidden = true;
+    syncBodyScrollLock();
+    if (typeof onClosed === 'function') onClosed();
+    return;
+  }
+
+  modalEl.classList.add('is-closing');
+  syncBodyScrollLock();
+  const timer = setTimeout(() => {
+    modalCloseTimers.delete(modalEl);
+    if (!modalEl.classList?.contains('is-closing')) return;
+    modalEl.classList.remove('is-closing');
+    modalEl.hidden = true;
+    syncBodyScrollLock();
+    if (typeof onClosed === 'function') onClosed();
+  }, duration);
+  modalCloseTimers.set(modalEl, timer);
+}

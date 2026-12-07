@@ -28,16 +28,22 @@ export async function onRequestGet(context) {
     const cursor = url.searchParams.get('cursor') || undefined;
     const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '1000', 10) || 1000, 1), 1000);
 
-    // 1. Cloudflare Edge CDN 目录缓存检查（内部缓存与客户端私密响应头分离）
+    // 1. Cloudflare Edge CDN 目录缓存检查（严格规范化缓存键，与 purgeEdgeCache 100% 对齐）
     const cache = typeof caches !== 'undefined' ? caches.default : null;
-    const cacheUrl = new URL(request.url);
-    cacheUrl.searchParams.delete('auth');
-    cacheUrl.searchParams.delete('refresh');
-    const cacheKey = new Request(cacheUrl.toString(), {
-      method: 'GET',
-    });
+    const isCacheable = Boolean(cache && !cursor && (isAll || limit === 1000));
+    let cacheKey = null;
+    if (isCacheable) {
+      const canonicalUrl = new URL(request.url);
+      canonicalUrl.pathname = '/api/files';
+      if (isAll) {
+        canonicalUrl.search = '?all=1';
+      } else {
+        canonicalUrl.search = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
+      }
+      cacheKey = new Request(canonicalUrl.toString(), { method: 'GET' });
+    }
 
-    if (cache && !isRefresh) {
+    if (cacheKey && !isRefresh) {
       try {
         const cachedResponse = await cache.match(cacheKey);
         if (cachedResponse) {
@@ -74,7 +80,7 @@ export async function onRequestGet(context) {
       const edgeResponse = jsonResponse(resData, 200, {
         'Cache-Control': 'public, max-age=300',
       });
-      if (cache && context && typeof context.waitUntil === 'function') {
+      if (cacheKey && context && typeof context.waitUntil === 'function') {
         try {
           context.waitUntil(cache.put(cacheKey, edgeResponse.clone()));
         } catch (_) {}
@@ -116,7 +122,7 @@ export async function onRequestGet(context) {
     const edgeResponse = jsonResponse(resData, 200, {
       'Cache-Control': 'public, max-age=300',
     });
-    if (cache && context && typeof context.waitUntil === 'function') {
+    if (cacheKey && context && typeof context.waitUntil === 'function') {
       try {
         context.waitUntil(cache.put(cacheKey, edgeResponse.clone()));
       } catch (_) {}

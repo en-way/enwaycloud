@@ -66,6 +66,11 @@ function syncUploadPanelSummary() {
   if (dom.btnToggleUploadPanel) {
     dom.btnToggleUploadPanel.setAttribute('aria-expanded', String(!state.uploadPanelCollapsed));
   }
+  if (dom.btnClosePanel) {
+    const label = active > 0 ? '收起上传队列（仍有任务进行中）' : '关闭面板';
+    dom.btnClosePanel.title = label;
+    dom.btnClosePanel.setAttribute('aria-label', label);
+  }
 }
 
 export function enqueueFiles(files) {
@@ -249,10 +254,37 @@ async function uploadFile(item) {
   }
 }
 
+const MAX_CHUNK_RETRIES = 2;
+
+function getEffectiveChunkConcurrency() {
+  const lowMem = typeof navigator !== 'undefined' && typeof navigator.deviceMemory === 'number' && navigator.deviceMemory <= 4;
+  const narrowScreen = typeof window !== 'undefined' && window.innerWidth <= 768;
+  return (lowMem || narrowScreen) ? Math.min(3, MAX_CONCURRENT_CHUNKS) : MAX_CONCURRENT_CHUNKS;
+}
+
+function sleepWithAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Upload aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Upload aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function uploadSimple(item, key) {
   const contentType = item.file.type || 'application/octet-stream';
   return await new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    let lastProgressTs = 0;
     item.abort = () => {
       xhr.abort();
     };
@@ -265,7 +297,11 @@ async function uploadSimple(item, key) {
       if (item.status === 'canceled') return;
       if (e.lengthComputable) {
         item.progress = (e.loaded / e.total) * 100;
-        updateUploadItemUI(item);
+        const now = Date.now();
+        if (now - lastProgressTs >= 100 || e.loaded >= e.total) {
+          lastProgressTs = now;
+          updateUploadItemUI(item);
+        }
       }
     };
 
@@ -279,7 +315,15 @@ async function uploadSimple(item, key) {
         } catch (_) {}
         resolve(etag);
       } else {
-        reject(new Error(`HTTP ${xhr.status}`));
+        if (xhr.status === 401) {
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+        }
+        let errMsg = `HTTP ${xhr.status}`;
+        try {
+          const d = JSON.parse(xhr.responseText || '{}');
+          if (d && d.error) errMsg = d.error;
+        } catch (_) {}
+        reject(new Error(errMsg));
       }
     };
     xhr.onerror = () => {
@@ -315,33 +359,27 @@ async function uploadMultipart(item, key) {
 
   try {
     const totalChunks = Math.ceil(item.size / CHUNK_SIZE);
-    const parts = [];
+    const parts = new Array(totalChunks);
     let uploadedBytes = 0;
+    let nextChunkIdx = 0;
+    let firstError = null;
 
-    for (let batchStart = 0; batchStart < totalChunks; batchStart += MAX_CONCURRENT_CHUNKS) {
-      if (item.status === 'canceled' || abortController.signal.aborted) {
-        throw new Error('Upload aborted');
-      }
+    async function uploadSinglePartWithRetry(chunkIdx) {
+      const partNumber = chunkIdx + 1;
+      const start = chunkIdx * CHUNK_SIZE;
+      const end = Math.min(start + CHUNK_SIZE, item.size);
+      const chunk = item.file.slice(start, end);
 
-      const batchEnd = Math.min(batchStart + MAX_CONCURRENT_CHUNKS, totalChunks);
-      const batchPromises = [];
-
-      for (let i = batchStart; i < batchEnd; i++) {
-        const partNumber = i + 1;
-        const start = i * CHUNK_SIZE;
-        const end = Math.min(start + CHUNK_SIZE, item.size);
-        const chunk = item.file.slice(start, end);
-
-        batchPromises.push(
-          (async () => {
-            const res = await apiFetch(
-              `${API.file}?key=${encodeURIComponent(key)}&action=uploadPart&uploadId=${encodeURIComponent(uploadId)}&partNumber=${partNumber}`,
-              { method: 'PUT', body: chunk, signal: abortController.signal }
-            );
-            if (!res.ok) {
-              const d = await res.json().catch(() => ({}));
-              throw new Error(d.error || `第 ${partNumber} 块上传失败`);
-            }
+      for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
+        if (item.status === 'canceled' || abortController.signal.aborted) {
+          throw new Error('Upload aborted');
+        }
+        try {
+          const res = await apiFetch(
+            `${API.file}?key=${encodeURIComponent(key)}&action=uploadPart&uploadId=${encodeURIComponent(uploadId)}&partNumber=${partNumber}`,
+            { method: 'PUT', body: chunk, signal: abortController.signal }
+          );
+          if (res.ok) {
             const data = await res.json();
             uploadedBytes += (end - start);
             if (item.status === 'uploading') {
@@ -349,14 +387,44 @@ async function uploadMultipart(item, key) {
               updateUploadItemUI(item);
             }
             return { partNumber, etag: data.etag };
-          })()
-        );
+          }
+          const d = await res.json().catch(() => ({}));
+          const err = new Error(d.error || `第 ${partNumber} 块上传失败`);
+          // 4xx 客户端错误或鉴权失效不重试
+          if (res.status >= 400 && res.status < 500) {
+            throw err;
+          }
+          if (attempt >= MAX_CHUNK_RETRIES) throw err;
+        } catch (err) {
+          if (item.status === 'canceled' || abortController.signal.aborted || err.name === 'AbortError' || err.message === 'Upload aborted') {
+            throw new Error('Upload aborted');
+          }
+          if (attempt >= MAX_CHUNK_RETRIES) throw err;
+        }
+        await sleepWithAbort(Math.min(2000, 400 * Math.pow(2, attempt)), abortController.signal);
       }
-
-      const batchResults = await Promise.all(batchPromises);
-      parts.push(...batchResults);
     }
 
+    const concurrency = Math.min(getEffectiveChunkConcurrency(), totalChunks);
+    async function worker() {
+      while (!firstError) {
+        const idx = nextChunkIdx++;
+        if (idx >= totalChunks) break;
+        try {
+          parts[idx] = await uploadSinglePartWithRetry(idx);
+        } catch (err) {
+          if (!firstError) {
+            firstError = err;
+            try { abortController.abort(); } catch (_) {}
+          }
+          break;
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    if (firstError) throw firstError;
     if (item.status === 'canceled' || abortController.signal.aborted) {
       throw new Error('Upload aborted');
     }
@@ -403,6 +471,13 @@ dom.btnClearDone?.addEventListener('click', () => {
 });
 
 dom.btnClosePanel?.addEventListener('click', () => {
+  const hasActive = state.uploadQueue.some(i => i.status === 'pending' || i.status === 'uploading');
+  if (hasActive) {
+    state.uploadPanelCollapsed = true;
+    syncUploadPanelSummary();
+    showToast('仍有文件正在后台上传，已收起队列至底部', 'info');
+    return;
+  }
   dom.uploadPanel.hidden = true;
 });
 

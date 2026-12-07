@@ -4,9 +4,10 @@
  *
  * 安全策略：
  *   1. Fail-Closed：未配置 DRIVE_PASSWORD 且未显式开启 ALLOW_PUBLIC_ACCESS='true' 时返回 503
- *   2. 会话校验：优先校验 HttpOnly HMAC-SHA256 Cookie (r2_session)，兼容 Authorization: Bearer 调试
+ *   2. 会话校验：优先校验 HttpOnly HMAC-SHA256 Cookie (r2_session)；Authorization: Bearer 默认关闭，仅当 ENABLE_BEARER_AUTH='true' 时按需放行
  *   3. 彻底废除 URL ?auth= 查询参数传递明文密码
  *   4. 收窄 CORS：默认仅同源访问，仅当配置 env.ALLOWED_ORIGIN 且精确匹配时放行跨域
+ *   5. 全量 API 出口统一附加安全响应头（弥补 Pages _headers 不覆盖 Functions 的边界）
  */
 
 import {
@@ -34,11 +35,16 @@ function getCorsHeaders(request, env) {
   };
 }
 
-function applyCorsHeaders(response, corsHeaders) {
-  if (!corsHeaders || Object.keys(corsHeaders).length === 0) {
-    return response;
-  }
-  return withHeaders(response, corsHeaders);
+function applyFinalHeaders(response, corsHeaders) {
+  const hasCors = Boolean(corsHeaders && Object.keys(corsHeaders).length > 0);
+  const overrides = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': hasCors ? 'cross-origin' : 'same-origin',
+    ...(hasCors ? corsHeaders : {}),
+  };
+  return withHeaders(response, overrides);
 }
 
 export async function onRequest(context) {
@@ -49,7 +55,14 @@ export async function onRequest(context) {
 
   // 处理 CORS 预检请求
   if (method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: corsHeaders });
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        ...corsHeaders,
+      },
+    });
   }
 
   // 0. 同源 CSRF 纵深校验（保护所有修改型方法）
@@ -58,12 +71,18 @@ export async function onRequest(context) {
     const allowedOrigin = (env.ALLOWED_ORIGIN || '').trim();
     if (origin) {
       if (origin !== url.origin && (!allowedOrigin || origin !== allowedOrigin)) {
-        return jsonResponse({ error: 'Forbidden', message: '拒绝跨源修改请求' }, 403, corsHeaders);
+        return applyFinalHeaders(
+          jsonResponse({ error: 'Forbidden', message: '拒绝跨源修改请求' }, 403),
+          corsHeaders
+        );
       }
     } else {
       const secFetchSite = request.headers.get('Sec-Fetch-Site');
       if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
-        return jsonResponse({ error: 'Forbidden', message: '拒绝跨站修改请求' }, 403, corsHeaders);
+        return applyFinalHeaders(
+          jsonResponse({ error: 'Forbidden', message: '拒绝跨站修改请求' }, 403),
+          corsHeaders
+        );
       }
     }
   }
@@ -72,11 +91,10 @@ export async function onRequest(context) {
   if (!env.DRIVE_PASSWORD) {
     if (env.ALLOW_PUBLIC_ACCESS === 'true') {
       const response = await next();
-      return applyCorsHeaders(response, corsHeaders);
+      return applyFinalHeaders(response, corsHeaders);
     }
-    return jsonResponse(
-      { error: 'Service Unavailable', message: '服务端尚未完成访问密码配置' },
-      503,
+    return applyFinalHeaders(
+      jsonResponse({ error: 'Service Unavailable', message: '服务端尚未完成访问密码配置' }, 503),
       corsHeaders
     );
   }
@@ -84,10 +102,10 @@ export async function onRequest(context) {
   // 2. 登录 (POST /api/auth) 与登出 (DELETE /api/auth) 端点直接交由 auth.js 处理
   if (url.pathname === '/api/auth' && (method === 'POST' || method === 'DELETE')) {
     const response = await next();
-    return applyCorsHeaders(response, corsHeaders);
+    return applyFinalHeaders(response, corsHeaders);
   }
 
-  // 3. 校验 HttpOnly 会话 Cookie 或 Authorization: Bearer 调试令牌
+  // 3. 校验 HttpOnly 会话 Cookie（Authorization: Bearer 默认关闭，仅当显式开启 ENABLE_BEARER_AUTH='true' 时允许）
   let isAuthenticated = false;
 
   const sessionToken = parseCookie(request, SESSION_COOKIE_NAME);
@@ -95,7 +113,7 @@ export async function onRequest(context) {
     isAuthenticated = await verifySessionToken(sessionToken, env);
   }
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated && env.ENABLE_BEARER_AUTH === 'true') {
     const authHeader = request.headers.get('Authorization');
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const bearerPwd = authHeader.slice(7).trim();
@@ -106,14 +124,13 @@ export async function onRequest(context) {
   }
 
   if (!isAuthenticated) {
-    return jsonResponse(
-      { error: 'Unauthorized', message: '未登录或会话已过期，请重新验证' },
-      401,
+    return applyFinalHeaders(
+      jsonResponse({ error: 'Unauthorized', message: '未登录或会话已过期，请重新验证' }, 401),
       corsHeaders
     );
   }
 
-  // 4. 鉴权通过，放行下游 Handler
+  // 4. 鉴权通过，放行下游 Handler 并统一附加安全响应头
   const response = await next();
-  return applyCorsHeaders(response, corsHeaders);
+  return applyFinalHeaders(response, corsHeaders);
 }

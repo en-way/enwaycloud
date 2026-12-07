@@ -15,13 +15,15 @@ import {
   escapeHtml,
   renderSvgIcon,
 } from './config.js';
-import { state, dom } from './state.js';
+import { state, dom, openOverlayModal, closeOverlayModal, isModalVisible } from './state.js';
 import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js';
 import {
-  textPreviewCache,
+  getTextCache,
+  setTextCache,
   getHeicCache,
   setHeicCache,
-  xlsxPreviewCache,
+  getXlsxCache,
+  setXlsxCache,
   getPdfProgress,
   setPdfProgress,
   optimisticRemoveItems,
@@ -56,6 +58,65 @@ export function loadHeicToModule() {
   return promise;
 }
 
+const XLSX_VENDOR_SRC = '/vendor/xlsx.full.min.js?v=0.20.3';
+
+const DOCX_SAFE_URL_RE = /^(?:https?:|mailto:|blob:|#|data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,)/i;
+const DOCX_DANGEROUS_SELECTOR = 'script, iframe, object, embed, meta, base, form, link, applet, frame, frameset';
+
+/**
+ * 净化 docx-preview 渲染后的 ShadowRoot，剥离危险标签/事件/协议/外链 CSS 并收集全部 blob: URL 以便关闭回收
+ * @param {ParentNode} root
+ * @returns {string[]}
+ */
+export function sanitizeDocxContainer(root) {
+  const blobUrls = new Set();
+  if (!root || typeof root.querySelectorAll !== 'function') return [];
+
+  root.querySelectorAll(DOCX_DANGEROUS_SELECTOR).forEach(el => el.remove());
+
+  root.querySelectorAll('style').forEach(styleEl => {
+    const cssText = styleEl.textContent || '';
+    const blobMatches = cssText.match(/blob:[^\s'")]+/g);
+    if (blobMatches) {
+      blobMatches.forEach(u => blobUrls.add(u));
+    }
+    const cleanedCss = cssText
+      .replace(/@import[^;]*;?/gi, '')
+      .replace(/url\(\s*(['"]?)\s*https?:[^)]+\)/gi, 'none');
+    if (cleanedCss !== cssText) {
+      styleEl.textContent = cleanedCss;
+    }
+  });
+
+  root.querySelectorAll('*').forEach(el => {
+    const attrs = Array.from(el.attributes || []);
+    for (const attr of attrs) {
+      const name = attr.name.toLowerCase();
+      const val = attr.value || '';
+      if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === 'href' || name === 'xlink:href' || name === 'src') {
+        const compact = val.replace(/[\u0000-\u0020]+/g, '');
+        if (compact.startsWith('blob:')) {
+          blobUrls.add(compact);
+        }
+        if (compact && !DOCX_SAFE_URL_RE.test(compact)) {
+          el.removeAttribute(attr.name);
+          continue;
+        }
+        if (el.tagName && el.tagName.toLowerCase() === 'a' && (name === 'href') && /^https?:/i.test(compact)) {
+          el.setAttribute('target', '_blank');
+          el.setAttribute('rel', 'noopener noreferrer');
+        }
+      }
+    }
+  });
+
+  return Array.from(blobUrls);
+}
+
 let currentPreviewCleanup = null;
 let previewSessionId = 0;
 let currentPreviewAbort = null;
@@ -75,7 +136,7 @@ function cancelHeicPrefetch() {
 }
 
 function isPreviewSessionActive(sessionId) {
-  return sessionId === previewSessionId && !dom.previewModal.hidden;
+  return sessionId === previewSessionId && isModalVisible(dom.previewModal);
 }
 
 function renderPreviewFallback(file, iconType, title, desc, isError = false) {
@@ -123,6 +184,7 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
       withCredentials: true,
       disableAutoFetch: true,
       disableStream: false,
+      isEvalSupported: false,
     });
     pdfDoc = await loadingTask.promise;
     if (!isPreviewSessionActive(sessionId)) {
@@ -465,12 +527,26 @@ async function renderImageGallery(file, mediaUrl, sessionId, signal) {
 
   let scale = 1;
   let rotation = 0;
+  let panX = 0;
+  let panY = 0;
+  let isDragging = false;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let panStartX = 0;
+  let panStartY = 0;
   let activeImg = null;
 
   function applyTransform() {
     if (!activeImg) return;
-    activeImg.style.transform = `scale(${scale}) rotate(${rotation}deg)`;
-    activeImg.style.cursor = scale > 1 ? 'zoom-out' : 'zoom-in';
+    if (scale <= 1) {
+      panX = 0;
+      panY = 0;
+    }
+    activeImg.style.transform = `translate(${panX}px, ${panY}px) scale(${scale}) rotate(${rotation}deg)`;
+    activeImg.style.cursor = scale > 1.05 ? (isDragging ? 'grabbing' : 'grab') : 'zoom-in';
+    if (viewport) {
+      viewport.style.touchAction = scale > 1.05 ? 'none' : 'pan-y';
+    }
   }
 
   function goPrev() {
@@ -498,6 +574,8 @@ async function renderImageGallery(file, mediaUrl, sessionId, signal) {
   btnReset?.addEventListener('click', () => {
     scale = 1;
     rotation = 0;
+    panX = 0;
+    panY = 0;
     applyTransform();
   });
 
@@ -507,6 +585,34 @@ async function renderImageGallery(file, mediaUrl, sessionId, signal) {
     else if (e.key === 'ArrowRight') goNext();
   };
   window.addEventListener('keydown', onKeydown);
+
+  // 放大态鼠标/单指拖拽平移查看边缘细节
+  const onPointerDown = e => {
+    if (scale <= 1.05 || !activeImg) return;
+    if (e.button !== undefined && e.button !== 0) return;
+    isDragging = true;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    panStartX = panX;
+    panStartY = panY;
+    activeImg.classList.add('is-dragging');
+    try { viewport?.setPointerCapture?.(e.pointerId); } catch (_) {}
+    applyTransform();
+  };
+  const onPointerMove = e => {
+    if (!isDragging || !activeImg) return;
+    const maxOffset = Math.max(240, Math.round(scale * 420));
+    panX = Math.max(-maxOffset, Math.min(maxOffset, panStartX + (e.clientX - dragStartX)));
+    panY = Math.max(-maxOffset, Math.min(maxOffset, panStartY + (e.clientY - dragStartY)));
+    activeImg.style.transform = `translate(${panX}px, ${panY}px) scale(${scale}) rotate(${rotation}deg)`;
+  };
+  const onPointerUp = e => {
+    if (!isDragging) return;
+    isDragging = false;
+    activeImg?.classList.remove('is-dragging');
+    try { viewport?.releasePointerCapture?.(e.pointerId); } catch (_) {}
+    applyTransform();
+  };
 
   let touchStartX = 0;
   let touchStartY = 0;
@@ -524,12 +630,20 @@ async function renderImageGallery(file, mediaUrl, sessionId, signal) {
       else goNext();
     }
   };
+  viewport?.addEventListener('pointerdown', onPointerDown);
+  viewport?.addEventListener('pointermove', onPointerMove);
+  viewport?.addEventListener('pointerup', onPointerUp);
+  viewport?.addEventListener('pointercancel', onPointerUp);
   viewport?.addEventListener('touchstart', onTouchStart, { passive: true });
   viewport?.addEventListener('touchend', onTouchEnd, { passive: true });
 
   currentPreviewCleanup = () => {
     cancelHeicPrefetch();
     window.removeEventListener('keydown', onKeydown);
+    viewport?.removeEventListener('pointerdown', onPointerDown);
+    viewport?.removeEventListener('pointermove', onPointerMove);
+    viewport?.removeEventListener('pointerup', onPointerUp);
+    viewport?.removeEventListener('pointercancel', onPointerUp);
     viewport?.removeEventListener('touchstart', onTouchStart);
     viewport?.removeEventListener('touchend', onTouchEnd);
   };
@@ -557,8 +671,13 @@ async function renderImageGallery(file, mediaUrl, sessionId, signal) {
         </div>`;
       viewport.querySelector('#btn-modal-dl')?.addEventListener('click', () => downloadFile(file.key));
     };
+    img.draggable = false;
     img.addEventListener('dblclick', () => {
       scale = scale === 1 ? 2 : 1;
+      if (scale === 1) {
+        panX = 0;
+        panY = 0;
+      }
       applyTransform();
     });
     activeImg = img;
@@ -638,8 +757,13 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
   const stageTip = dom.previewBody.querySelector('#preview-stage-tip');
 
   let resizeHandler = null;
+  let createdBlobUrls = [];
   currentPreviewCleanup = () => {
     if (resizeHandler) window.removeEventListener('resize', resizeHandler);
+    for (const u of createdBlobUrls) {
+      try { URL.revokeObjectURL(u); } catch (_) {}
+    }
+    createdBlobUrls = [];
   };
 
   try {
@@ -678,17 +802,50 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
     const btnZoomIn = dom.previewBody.querySelector('#btn-docx-zoom-in');
     const btnFit = dom.previewBody.querySelector('#btn-docx-fit');
 
-    await window.docx.renderAsync(blob, stage, null, {
+    // 在离线 Shadow DOM 中完成渲染与净化后再挂载，杜绝未净化节点/样式短暂进入文档树
+    const shadowHost = document.createElement('div');
+    shadowHost.className = 'docx-shadow-host';
+    const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    const shadowStyleBox = document.createElement('div');
+    const shadowBodyBox = document.createElement('div');
+    shadowRoot.appendChild(shadowStyleBox);
+    shadowRoot.appendChild(shadowBodyBox);
+
+    await window.docx.renderAsync(blob, shadowBodyBox, shadowStyleBox, {
       className: 'docx',
       inWrapper: true,
       ignoreWidth: false,
       ignoreHeight: false,
       breakPages: true,
     });
-    if (!isPreviewSessionActive(sessionId)) return;
+    if (!isPreviewSessionActive(sessionId)) {
+      sanitizeDocxContainer(shadowRoot).forEach(u => {
+        try { URL.revokeObjectURL(u); } catch (_) {}
+      });
+      return;
+    }
 
-    const docxWrapper = stage.querySelector('.docx-wrapper');
-    const firstSection = stage.querySelector('.docx-wrapper > section.docx');
+    createdBlobUrls = sanitizeDocxContainer(shadowRoot);
+
+    const paperOverrideStyle = document.createElement('style');
+    paperOverrideStyle.textContent = `
+      :host { display: block; }
+      .docx-wrapper { background: transparent !important; padding: 0 !important; display: block !important; }
+      .docx-wrapper > section.docx {
+        background: #FFFFFF !important;
+        color: #1D1D1F !important;
+        box-shadow: 0 4px 20px rgba(15, 23, 42, 0.08) !important;
+        margin: 0 auto 20px !important;
+        border-radius: 6px;
+        max-width: 820px;
+        box-sizing: border-box;
+      }
+    `;
+    shadowRoot.appendChild(paperOverrideStyle);
+    stage.appendChild(shadowHost);
+
+    const docxWrapper = shadowBodyBox.querySelector('.docx-wrapper');
+    const firstSection = shadowBodyBox.querySelector('.docx-wrapper > section.docx');
     const naturalWidth = Math.max(320, firstSection?.offsetWidth || docxWrapper?.scrollWidth || 794);
     const naturalHeight = docxWrapper?.scrollHeight || stage.scrollHeight || 0;
 
@@ -774,20 +931,28 @@ async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
     </div>`;
   const stageTip = dom.previewBody.querySelector('#preview-stage-tip');
 
+  let searchDebounceTimer = null;
+  currentPreviewCleanup = () => {
+    if (searchDebounceTimer) {
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+  };
+
   try {
-    let buffer = xlsxPreviewCache.get(file.key);
+    let buffer = getXlsxCache(file.key);
     if (!buffer) {
       const [, res] = await Promise.all([
-        loadScript('/vendor/xlsx.full.min.js'),
+        loadScript(XLSX_VENDOR_SRC),
         apiFetch(mediaUrl, { signal }),
       ]);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       if (!isPreviewSessionActive(sessionId)) return;
       if (stageTip) stageTip.textContent = '正在解析工作簿...';
       buffer = await res.arrayBuffer();
-      xlsxPreviewCache.set(file.key, buffer);
+      setXlsxCache(file.key, buffer);
     } else {
-      await loadScript('/vendor/xlsx.full.min.js');
+      await loadScript(XLSX_VENDOR_SRC);
     }
     if (!isPreviewSessionActive(sessionId)) return;
 
@@ -892,7 +1057,13 @@ async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
       tabsWrap.appendChild(tab);
     });
 
-    searchInput?.addEventListener('input', renderActiveSheetRows);
+    searchInput?.addEventListener('input', () => {
+      if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        searchDebounceTimer = null;
+        if (isPreviewSessionActive(sessionId)) renderActiveSheetRows();
+      }, 120);
+    });
     showSheet(sheetNames[0]);
   } catch (err) {
     if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
@@ -1145,8 +1316,7 @@ export async function openPreview(file) {
   dom.previewBody.classList.toggle('is-doc-mode', isDocMode);
   dom.previewBody.innerHTML = '';
 
-  dom.previewModal.hidden = false;
-  document.body.style.overflow = 'hidden';
+  openOverlayModal(dom.previewModal);
 
   const mediaUrl = buildMediaUrl(file.key, file.etag || file.uploaded);
 
@@ -1171,6 +1341,7 @@ export async function openPreview(file) {
     wrap.appendChild(audio);
     dom.previewBody.appendChild(wrap);
   } else if (type === 'text' || type === 'code') {
+    const cachedText = getTextCache(file.key);
     if (file.size > MAX_TEXT_PREVIEW_BYTES) {
       renderPreviewFallback(
         file,
@@ -1178,15 +1349,15 @@ export async function openPreview(file) {
         `文本文件较大 (${formatSize(file.size)})`,
         '为保障浏览器响应流畅度，超过 2 MB 的大文本暂不直接渲染全文，请下载后在本地查看。'
       );
-    } else if (textPreviewCache.has(file.key)) {
-      renderTextPreview(textPreviewCache.get(file.key));
+    } else if (cachedText !== null) {
+      renderTextPreview(cachedText);
     } else {
       dom.previewBody.innerHTML = '<div class="preview-loading-tip"><div class="spinner-modern"></div><p>正在加载文本内容...</p></div>';
       try {
         const res = await apiFetch(mediaUrl, { signal: abortController.signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
-        textPreviewCache.set(file.key, text);
+        setTextCache(file.key, text);
         if (!isPreviewSessionActive(sessionId)) return;
         renderTextPreview(text);
       } catch (err) {
@@ -1228,15 +1399,17 @@ export function closePreview() {
     try { currentPreviewCleanup(); } catch (_) {}
     currentPreviewCleanup = null;
   }
-  dom.previewModal.hidden = true;
-  document.body.style.overflow = '';
   dom.previewBody.querySelectorAll('video, audio').forEach(el => {
     el.pause();
     el.src = '';
   });
-  dom.previewBody.classList.remove('is-doc-mode');
-  dom.previewBody.innerHTML = '';
   state.previewItem = null;
+  closeOverlayModal(dom.previewModal, () => {
+    if (!isModalVisible(dom.previewModal)) {
+      dom.previewBody.classList.remove('is-doc-mode');
+      dom.previewBody.innerHTML = '';
+    }
+  });
 }
 
 dom.btnPreviewClose.addEventListener('click', closePreview);
@@ -1248,12 +1421,15 @@ dom.btnPreviewDl.addEventListener('click', () => {
   if (state.previewItem) downloadFile(state.previewItem.key);
 });
 
+let isDeletingPreviewItem = false;
 dom.btnPreviewDel.addEventListener('click', async () => {
-  if (!state.previewItem) return;
+  if (!state.previewItem || isDeletingPreviewItem) return;
   const key = state.previewItem.key;
   const confirmed = await showConfirm('确认删除', `确定要删除 "${getFileName(key)}" 吗？`);
   if (!confirmed) return;
 
+  isDeletingPreviewItem = true;
+  dom.btnPreviewDel.disabled = true;
   try {
     const res = await apiFetch(`${API.file}?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
     if (res.ok) {
@@ -1266,5 +1442,8 @@ dom.btnPreviewDel.addEventListener('click', async () => {
     }
   } catch (err) {
     showToast('网络错误：' + err.message, 'error');
+  } finally {
+    isDeletingPreviewItem = false;
+    dom.btnPreviewDel.disabled = false;
   }
 });

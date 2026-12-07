@@ -14,7 +14,7 @@ import {
   renderSvgIcon,
   renderFileBadge,
 } from './config.js';
-import { state, dom } from './state.js';
+import { state, dom, syncBodyScrollLock } from './state.js';
 import { buildMediaUrl } from './api.js';
 import { dirCache, updateStorageUI } from './cache.js';
 
@@ -60,9 +60,10 @@ export function openDrawer() {
   requestAnimationFrame(() => {
     dom.sidebar.classList.add('drawer-open');
     dom.drawerBackdrop.classList.add('is-open');
+    syncBodyScrollLock();
   });
   dom.btnMenu?.setAttribute('aria-expanded', 'true');
-  document.body.style.overflow = 'hidden';
+  syncBodyScrollLock();
 }
 
 export function closeDrawer() {
@@ -70,7 +71,7 @@ export function closeDrawer() {
   dom.sidebar.classList.remove('drawer-open');
   dom.drawerBackdrop.classList.remove('is-open');
   dom.btnMenu?.setAttribute('aria-expanded', 'false');
-  document.body.style.overflow = '';
+  syncBodyScrollLock();
   setTimeout(() => {
     if (!dom.sidebar.classList.contains('drawer-open')) {
       dom.drawerBackdrop.hidden = true;
@@ -190,9 +191,18 @@ function collectSidebarFolderChildren() {
   return childrenMap;
 }
 
+let lastSidebarTreeSignature = '';
+
 export function renderSidebarTree() {
   if (!dom.sidebarTree) return;
   const childrenMap = collectSidebarFolderChildren();
+  const folderListSig = Array.from(childrenMap.keys()).sort().join('\n');
+  const expandedSig = Array.from(state.sidebarExpanded).sort().join('|');
+  const nextSig = `${state.currentPrefix}\x00${state.typeFilter}\x00${expandedSig}\x00${folderListSig}`;
+  if (nextSig === lastSidebarTreeSignature && dom.sidebarTree.childElementCount > 0) {
+    return;
+  }
+  lastSidebarTreeSignature = nextSig;
 
   const renderNodes = (parentPrefix, depth) => {
     if (depth > 8) return '';
@@ -271,6 +281,7 @@ dom.sidebarTree?.addEventListener('click', e => {
       node.setAttribute('aria-expanded', String(nextExpanded));
     }
     toggleBtn.classList.toggle('is-expanded', nextExpanded);
+    lastSidebarTreeSignature = '';
     return;
   }
 
@@ -438,14 +449,14 @@ export function updateSelectionUI() {
     dom.selectionCount.textContent = `已选择 ${count} 项`;
   }
 
-  // 顺序严格锁定：下载 → 删除 → 移动 → 重命名（重命名仅选 1 项时显示）
+  // 统一安全排序：下载 → 移动 → 重命名 → 删除 | 取消（仅选文件夹时置灰禁用批量下载）
+  const downloadableCount = Array.from(state.selectedKeys).filter(k => !k.endsWith('/')).length;
   if (dom.btnBatchDownload) {
-    dom.btnBatchDownload.disabled = !hasSelection;
-    dom.textBatchDownload.textContent = count > 1 ? `下载 (${count})` : '下载';
-  }
-  if (dom.btnBatchDelete) {
-    dom.btnBatchDelete.disabled = !hasSelection;
-    dom.textBatchDelete.textContent = count > 1 ? `删除 (${count})` : '删除';
+    dom.btnBatchDownload.disabled = !hasSelection || downloadableCount === 0;
+    dom.btnBatchDownload.title = (hasSelection && downloadableCount === 0)
+      ? '文件夹不支持直接下载'
+      : '下载勾选项';
+    dom.textBatchDownload.textContent = downloadableCount > 1 ? `下载 (${downloadableCount})` : '下载';
   }
   if (dom.btnBatchMove) {
     dom.btnBatchMove.disabled = !hasSelection;
@@ -454,6 +465,10 @@ export function updateSelectionUI() {
   if (dom.btnBatchRename) {
     dom.btnBatchRename.hidden = count !== 1;
     dom.btnBatchRename.disabled = count !== 1;
+  }
+  if (dom.btnBatchDelete) {
+    dom.btnBatchDelete.disabled = !hasSelection;
+    dom.textBatchDelete.textContent = count > 1 ? `删除 (${count})` : '删除';
   }
 }
 
@@ -502,6 +517,8 @@ function syncEmptyHintCopy(hintEl, isFiltered) {
   }
 }
 
+let lastStaggerKey = '';
+
 export function renderFileList() {
   const { sortedFolders, sortedFiles, isFiltered } = getSortedItems();
   const totalCount = sortedFolders.length + sortedFiles.length;
@@ -537,10 +554,15 @@ export function renderFileList() {
 
   renderedItemMap.clear();
 
+  // 仅在切换目录、切换分类或切换视图模式时播放交错渐入，排序/单文件操作不重播闪烁
+  const staggerKey = `${state.currentPrefix}\x00${state.typeFilter}\x00${state.viewMode}`;
+  const shouldAnimate = staggerKey !== lastStaggerKey;
+  lastStaggerKey = staggerKey;
+
   if (state.viewMode === 'list') {
-    renderListView(sortedFolders, sortedFiles, isFiltered);
+    renderListView(sortedFolders, sortedFiles, isFiltered, shouldAnimate);
   } else {
-    renderGridView(sortedFolders, sortedFiles, isFiltered);
+    renderGridView(sortedFolders, sortedFiles, isFiltered, shouldAnimate);
   }
   updateSelectionUI();
 }
@@ -561,13 +583,14 @@ function buildRowActionsHtml(isFolder) {
     </div>`;
 }
 
-function renderListView(folders, files, isFiltered) {
+function renderListView(folders, files, isFiltered, shouldAnimate = false) {
   dom.fileTbody.innerHTML = '';
   const isEmpty = folders.length === 0 && files.length === 0;
   syncEmptyHintCopy(dom.emptyHint, isFiltered);
   dom.emptyHint.hidden = !isEmpty || state.loading;
 
   let animIndex = 0;
+  const frag = document.createDocumentFragment();
 
   folders.forEach(folderPrefix => {
     const name = getFileName(folderPrefix) || folderPrefix;
@@ -577,7 +600,7 @@ function renderListView(folders, files, isFiltered) {
     const tr = document.createElement('tr');
     tr.dataset.key = folderPrefix;
     if (isSelected) tr.classList.add('row-selected');
-    if (animIndex < 15) {
+    if (shouldAnimate && animIndex < 15) {
       tr.classList.add('stagger-in');
       tr.style.setProperty('--stagger-delay', `${animIndex * 15}ms`);
     }
@@ -600,7 +623,7 @@ function renderListView(folders, files, isFiltered) {
       <td class="col-date">—</td>
       <td class="col-actions">${buildRowActionsHtml(true)}</td>`;
 
-    dom.fileTbody.appendChild(tr);
+    frag.appendChild(tr);
   });
 
   files.forEach(file => {
@@ -609,16 +632,18 @@ function renderListView(folders, files, isFiltered) {
     const isSelected = state.selectedKeys.has(file.key);
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
+    const formattedSize = formatSize(file.size);
+    const formattedDate = formatDate(file.uploaded);
     const lastSlash = file.key.lastIndexOf('/');
     const parentDir = lastSlash >= 0 ? file.key.slice(0, lastSlash + 1) : '';
     const subLine = isFiltered && parentDir
-      ? `${escapeHtml(parentDir)} · ${formatSize(file.size)} · ${formatDate(file.uploaded)}`
-      : `${formatSize(file.size)} · ${formatDate(file.uploaded)}`;
+      ? `${escapeHtml(parentDir)} · ${formattedSize} · ${formattedDate}`
+      : `${formattedSize} · ${formattedDate}`;
 
     const tr = document.createElement('tr');
     tr.dataset.key = file.key;
     if (isSelected) tr.classList.add('row-selected');
-    if (animIndex < 15) {
+    if (shouldAnimate && animIndex < 15) {
       tr.classList.add('stagger-in');
       tr.style.setProperty('--stagger-delay', `${animIndex * 15}ms`);
     }
@@ -637,17 +662,26 @@ function renderListView(folders, files, isFiltered) {
           </div>
         </div>
       </td>
-      <td class="col-size">${formatSize(file.size)}</td>
-      <td class="col-date">${formatDate(file.uploaded)}</td>
+      <td class="col-size">${formattedSize}</td>
+      <td class="col-date">${formattedDate}</td>
       <td class="col-actions">${buildRowActionsHtml(false)}</td>`;
 
-    dom.fileTbody.appendChild(tr);
+    frag.appendChild(tr);
   });
+
+  dom.fileTbody.appendChild(frag);
 
   document.querySelectorAll('.file-table th[data-sort]').forEach(th => {
     th.classList.remove('sorted-asc', 'sorted-desc');
+    const icon = th.querySelector('.sort-icon');
     if (th.dataset.sort === state.sortKey) {
-      th.classList.add(state.sortDir === 'asc' ? 'sorted-asc' : 'sorted-desc');
+      const isAsc = state.sortDir === 'asc';
+      th.classList.add(isAsc ? 'sorted-asc' : 'sorted-desc');
+      th.setAttribute('aria-sort', isAsc ? 'ascending' : 'descending');
+      if (icon) icon.textContent = isAsc ? '↑' : '↓';
+    } else {
+      th.setAttribute('aria-sort', 'none');
+      if (icon) icon.textContent = '↕';
     }
   });
 }
@@ -667,13 +701,14 @@ function buildGridActionsHtml(isFolder) {
     </div>`;
 }
 
-function renderGridView(folders, files, isFiltered) {
+function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
   dom.fileGrid.innerHTML = '';
   const isEmpty = folders.length === 0 && files.length === 0;
   syncEmptyHintCopy(dom.emptyHintGrid, isFiltered);
   dom.emptyHintGrid.hidden = !isEmpty || state.loading;
 
   let animIndex = 0;
+  const frag = document.createDocumentFragment();
 
   folders.forEach(folderPrefix => {
     const name = getFileName(folderPrefix) || folderPrefix;
@@ -684,7 +719,7 @@ function renderGridView(folders, files, isFiltered) {
     item.className = 'grid-item';
     item.dataset.key = folderPrefix;
     if (isSelected) item.classList.add('card-selected');
-    if (animIndex < 15) {
+    if (shouldAnimate && animIndex < 15) {
       item.classList.add('stagger-in');
       item.style.setProperty('--stagger-delay', `${animIndex * 15}ms`);
     }
@@ -699,7 +734,7 @@ function renderGridView(folders, files, isFiltered) {
       <span class="grid-item-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
       <span class="grid-item-sub">文件夹</span>`;
 
-    dom.fileGrid.appendChild(item);
+    frag.appendChild(item);
   });
 
   files.forEach(file => {
@@ -726,7 +761,7 @@ function renderGridView(folders, files, isFiltered) {
     item.className = 'grid-item';
     item.dataset.key = file.key;
     if (isSelected) item.classList.add('card-selected');
-    if (animIndex < 15) {
+    if (shouldAnimate && animIndex < 15) {
       item.classList.add('stagger-in');
       item.style.setProperty('--stagger-delay', `${animIndex * 15}ms`);
     }
@@ -741,8 +776,10 @@ function renderGridView(folders, files, isFiltered) {
       <span class="grid-item-name" title="${escapeHtml(file.key)}">${escapeHtml(name)}</span>
       <span class="grid-item-sub">${subText}</span>`;
 
-    dom.fileGrid.appendChild(item);
+    frag.appendChild(item);
   });
+
+  dom.fileGrid.appendChild(frag);
 }
 
 // 网格缩略图加载失败时无声回退到文件类型彩色徽标（捕获阶段监听 error）

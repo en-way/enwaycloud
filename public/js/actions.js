@@ -13,7 +13,7 @@ import {
   renderSvgIcon,
   renderFileBadge,
 } from './config.js';
-import { state, dom } from './state.js';
+import { state, dom, openOverlayModal, closeOverlayModal, syncBodyScrollLock } from './state.js';
 import { apiFetch, downloadFile, showToast, showConfirm } from './api.js';
 import {
   dirCache,
@@ -37,21 +37,33 @@ export function registerActionNavHandlers(handlers) {
 }
 
 // ─── 新建文件夹 ────────────────────────────────────────────────────────────────
+let isCreatingDir = false;
+
 export function openMkdirModal() {
   dom.mkdirInput.value = '';
   dom.mkdirError.hidden = true;
-  dom.mkdirModal.hidden = false;
+  if (dom.btnMkdirSubmit) {
+    dom.btnMkdirSubmit.disabled = false;
+    dom.btnMkdirSubmit.textContent = '立即创建';
+  }
+  openOverlayModal(dom.mkdirModal);
   setTimeout(() => dom.mkdirInput.focus(), 80);
 }
 
-dom.btnMkdir?.addEventListener('click', openMkdirModal);
+export function closeMkdirModal() {
+  closeOverlayModal(dom.mkdirModal);
+  dom.mkdirError.hidden = true;
+}
 
-dom.btnMkdirCancel?.addEventListener('click', () => {
-  dom.mkdirModal.hidden = true;
+dom.btnMkdir?.addEventListener('click', openMkdirModal);
+dom.btnMkdirCancel?.addEventListener('click', closeMkdirModal);
+dom.mkdirModal?.addEventListener('click', e => {
+  if (e.target === dom.mkdirModal) closeMkdirModal();
 });
 
 dom.mkdirForm?.addEventListener('submit', async e => {
   e.preventDefault();
+  if (isCreatingDir) return;
   const name = dom.mkdirInput.value.trim();
   if (!name || /[/\\:*?"<>|]/.test(name)) {
     dom.mkdirError.textContent = '文件夹名称不能为空，且不能包含 / \\ : * ? " < > | 等非法字符';
@@ -67,13 +79,18 @@ dom.mkdirForm?.addEventListener('submit', async e => {
   }
 
   dom.mkdirError.hidden = true;
+  isCreatingDir = true;
+  if (dom.btnMkdirSubmit) {
+    dom.btnMkdirSubmit.disabled = true;
+    dom.btnMkdirSubmit.textContent = '创建中...';
+  }
 
   try {
     const res = await apiFetch(`${API.file}?key=${encodeURIComponent(key)}&action=mkdir`, {
       method: 'PUT',
     });
     if (res.ok) {
-      dom.mkdirModal.hidden = true;
+      closeMkdirModal();
       showToast('文件夹创建成功', 'success');
       optimisticAddFolder(key);
     } else {
@@ -84,6 +101,12 @@ dom.mkdirForm?.addEventListener('submit', async e => {
   } catch (err) {
     dom.mkdirError.textContent = '网络错误：' + err.message;
     dom.mkdirError.hidden = false;
+  } finally {
+    isCreatingDir = false;
+    if (dom.btnMkdirSubmit) {
+      dom.btnMkdirSubmit.disabled = false;
+      dom.btnMkdirSubmit.textContent = '立即创建';
+    }
   }
 });
 
@@ -105,7 +128,10 @@ function triggerBatchDownload() {
   });
 }
 
+let isDeletingBatch = false;
+
 export async function deleteSelected() {
+  if (isDeletingBatch) return;
   const count = state.selectedKeys.size;
   if (count === 0) return;
 
@@ -136,6 +162,8 @@ export async function deleteSelected() {
   if (!confirmed) return;
 
   const allKeysToDelete = Array.from(expandedKeySet);
+  isDeletingBatch = true;
+  if (dom.btnBatchDelete) dom.btnBatchDelete.disabled = true;
   showToast(`正在删除 ${allKeysToDelete.length} 个对象...`, 'info');
 
   try {
@@ -165,6 +193,9 @@ export async function deleteSelected() {
     optimisticRemoveItems(allKeysToDelete);
   } catch (err) {
     showToast('批量删除异常：' + err.message, 'error');
+  } finally {
+    isDeletingBatch = false;
+    updateSelectionUI();
   }
 }
 
@@ -173,6 +204,37 @@ dom.btnBatchDelete?.addEventListener('click', deleteSelected);
 dom.btnSelectionClear?.addEventListener('click', clearSelection);
 
 // ─── 文件与文件夹重命名系统 ──────────────────────────────────────────────────
+const MOVE_BATCH_SIZE = 25; // 单次移动请求分片上限，避免触发 Cloudflare Workers 子请求配额
+
+async function executeChunkedMove(items, defaultError = '移动失败') {
+  const allResults = [];
+  let movedCount = 0;
+
+  for (let i = 0; i < items.length; i += MOVE_BATCH_SIZE) {
+    const chunk = items.slice(i, i + MOVE_BATCH_SIZE);
+    const res = await apiFetch(`${API.file}?action=move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: chunk }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.success === false) {
+      if (movedCount === 0) {
+        throw new Error(data.error || defaultError);
+      }
+      chunk.forEach(item => {
+        allResults.push({ from: item.from, to: item.to, success: false, error: data.error || defaultError });
+      });
+      continue;
+    }
+    const batchResults = Array.isArray(data.results) ? data.results : [];
+    allResults.push(...batchResults);
+    movedCount += batchResults.filter(r => r.success).length;
+  }
+
+  return { results: allResults, movedCount };
+}
+
 let currentRenamingKey = null;
 
 export function openRenameModal() {
@@ -185,8 +247,7 @@ export function openRenameModal() {
   dom.renameTitle.textContent = isFolder ? '重命名文件夹' : '重命名文件';
   dom.renameInput.value = curName;
   dom.renameError.hidden = true;
-  dom.renameModal.hidden = false;
-  document.body.style.overflow = 'hidden';
+  openOverlayModal(dom.renameModal);
 
   setTimeout(() => {
     dom.renameInput.focus();
@@ -200,8 +261,7 @@ export function openRenameModal() {
 }
 
 export function closeRenameModal() {
-  dom.renameModal.hidden = true;
-  document.body.style.overflow = '';
+  closeOverlayModal(dom.renameModal);
   currentRenamingKey = null;
   dom.renameError.hidden = true;
 }
@@ -270,15 +330,7 @@ async function submitRename(e) {
   dom.btnRenameSubmit.textContent = '重命名中...';
 
   try {
-    const res = await apiFetch(`${API.file}?action=move`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.success === false) {
-      throw new Error(data.error || '重命名失败');
-    }
+    await executeChunkedMove(items, '重命名失败');
 
     optimisticMoveItems([{ from: key, to: toKey, isFolder }]);
     showToast('重命名成功', 'success');
@@ -407,8 +459,7 @@ export function openMoveModal() {
 
   dom.moveFolderTree.innerHTML = treeHtml;
   dom.btnMoveConfirm.disabled = true;
-  dom.moveModal.hidden = false;
-  document.body.style.overflow = 'hidden';
+  openOverlayModal(dom.moveModal);
 
   dom.moveFolderTree.querySelectorAll('.move-tree-item:not(.disabled)').forEach(el => {
     el.addEventListener('click', () => {
@@ -421,8 +472,7 @@ export function openMoveModal() {
 }
 
 export function closeMoveModal() {
-  dom.moveModal.hidden = true;
-  document.body.style.overflow = '';
+  closeOverlayModal(dom.moveModal);
   selectedMoveDest = null;
 }
 
@@ -475,17 +525,8 @@ async function submitMove() {
   dom.btnMoveConfirm.textContent = '移动中...';
 
   try {
-    const res = await apiFetch(`${API.file}?action=move`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || data.success === false) {
-      throw new Error(data.error || '移动失败');
-    }
+    const { results } = await executeChunkedMove(items, '移动失败');
 
-    const results = data.results || [];
     const failedSet = new Set(results.filter(r => !r.success).map(r => r.from));
     const succeededMappings = mappings.filter(m => !failedSet.has(m.from));
 
@@ -575,9 +616,11 @@ export function openFabMenu() {
   requestAnimationFrame(() => {
     dom.fabBackdrop.classList.add('is-open');
     dom.fabMenu.classList.add('is-open');
+    syncBodyScrollLock();
   });
   dom.fabAdd?.classList.add('is-open');
   dom.fabAdd?.setAttribute('aria-expanded', 'true');
+  syncBodyScrollLock();
 }
 
 export function closeFabMenu() {
@@ -586,6 +629,7 @@ export function closeFabMenu() {
   dom.fabMenu.classList.remove('is-open');
   dom.fabAdd?.classList.remove('is-open');
   dom.fabAdd?.setAttribute('aria-expanded', 'false');
+  syncBodyScrollLock();
   setTimeout(() => {
     if (!dom.fabMenu.classList.contains('is-open')) {
       dom.fabMenu.hidden = true;
@@ -642,11 +686,12 @@ export function openRowSheet(entry) {
 
   dom.rowSheetBackdrop.hidden = false;
   dom.rowSheet.hidden = false;
-  document.body.style.overflow = 'hidden';
   requestAnimationFrame(() => {
     dom.rowSheetBackdrop.classList.add('is-open');
     dom.rowSheet.classList.add('is-open');
+    syncBodyScrollLock();
   });
+  syncBodyScrollLock();
 }
 
 export function closeRowSheet() {
@@ -654,7 +699,7 @@ export function closeRowSheet() {
   dom.rowSheetBackdrop.classList.remove('is-open');
   dom.rowSheet.classList.remove('is-open');
   state.activeSheetItem = null;
-  document.body.style.overflow = '';
+  syncBodyScrollLock();
   setTimeout(() => {
     if (!dom.rowSheet.classList.contains('is-open')) {
       dom.rowSheet.hidden = true;

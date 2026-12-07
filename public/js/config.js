@@ -22,6 +22,10 @@ export const TOTAL_CAPACITY_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB 免费额�
 export const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;       // 文本在线预览上限 2 MB
 export const MAX_RICH_PREVIEW_BYTES = 30 * 1024 * 1024;      // DOCX/XLSX/ZIP 在线解析上限 30 MB
 export const MAX_HEIC_CACHE_ITEMS = 15;                      // HEIC 解码 ObjectURL 缓存上限
+export const MAX_TEXT_CACHE_ITEMS = 10;                      // 文本预览 LRU 条数上限
+export const MAX_TEXT_CACHE_BYTES = 8 * 1024 * 1024;         // 文本预览 LRU 内存上限 8 MB
+export const MAX_XLSX_CACHE_ITEMS = 3;                       // Excel 预览 LRU 条数上限
+export const MAX_XLSX_CACHE_BYTES = 30 * 1024 * 1024;        // Excel 预览 LRU 内存上限 30 MB
 
 export const EXT_TYPE_MAP = {
   // 图片
@@ -56,13 +60,18 @@ export function formatSize(bytes) {
   return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + units[i];
 }
 
+const dateFormatter = typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function'
+  ? new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit',
+    })
+  : null;
+
 export function formatDate(isoStr) {
   if (!isoStr) return '—';
   const d = new Date(isoStr);
-  return d.toLocaleString('zh-CN', {
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit',
-  });
+  if (Number.isNaN(d.getTime())) return '—';
+  return dateFormatter ? dateFormatter.format(d) : d.toLocaleString('zh-CN');
 }
 
 export function getFileName(key) {
@@ -102,6 +111,9 @@ export function isThumbnailSupported(key) {
 }
 
 export function uid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  }
   return Math.random().toString(36).slice(2);
 }
 
