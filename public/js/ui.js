@@ -7,6 +7,7 @@ import {
   formatSize,
   formatDate,
   getFileName,
+  getExt,
   getFileType,
   getFileCategory,
   isThumbnailSupported,
@@ -24,6 +25,12 @@ const TYPE_FILTER_LABELS = {
   video:   '视频',
   doc:     '文档',
   archive: '压缩包',
+};
+
+const SORT_LABELS = {
+  name: '名称',
+  size: '大小',
+  date: '时间',
 };
 
 const ROW_ACTION_ICONS = {
@@ -97,7 +104,7 @@ export function setLoading(loading) {
   }
 }
 
-// ─── 侧边栏快捷分类（零新增 API） ─────────────────────────────────────────────
+// ─── 侧边栏快捷分类（零新增 API + 本地实时文件计数） ───────────────────────────
 export function renderTypeNav() {
   if (!dom.typeNav) return;
   const degraded = !state.loading && !state.isVirtualTree;
@@ -107,6 +114,17 @@ export function renderTypeNav() {
     updateSelectionUI();
   }
 
+  let counts = null;
+  if (!degraded && Array.isArray(state.allObjects)) {
+    counts = { all: 0, image: 0, video: 0, doc: 0, archive: 0 };
+    for (const obj of state.allObjects) {
+      if (!obj?.key || obj.key.endsWith('/')) continue;
+      counts.all++;
+      const cat = getFileCategory(obj.key);
+      if (counts[cat] != null) counts[cat]++;
+    }
+  }
+
   dom.typeNav.querySelectorAll('[data-type]').forEach(btn => {
     const t = btn.dataset.type;
     const isAll = t === 'all';
@@ -114,12 +132,76 @@ export function renderTypeNav() {
     btn.disabled = disabled;
     btn.classList.toggle('is-disabled', disabled);
     btn.classList.toggle('active', state.typeFilter === t);
+
+    const badge = btn.querySelector('[data-type-count]');
+    if (badge) {
+      if (counts && (counts[t] > 0 || isAll)) {
+        badge.textContent = String(counts[t]);
+        badge.hidden = false;
+      } else {
+        badge.textContent = '';
+        badge.hidden = true;
+      }
+    }
   });
 
   if (dom.typeNavHint) {
     dom.typeNavHint.hidden = !degraded;
   }
 }
+
+// ─── 顶栏毛玻璃排序菜单（桌面网格视图 & 手机端） ──────────────────────────────
+export function isSortMenuOpen() {
+  return Boolean(dom.sortMenu && !dom.sortMenu.hidden);
+}
+
+export function closeSortMenu() {
+  if (!dom.sortMenu) return;
+  dom.sortMenu.hidden = true;
+  dom.btnSortMenu?.setAttribute('aria-expanded', 'false');
+}
+
+export function syncSortMenuUI() {
+  const arrow = state.sortDir === 'asc' ? '↑' : '↓';
+  if (dom.sortMenuLabel) {
+    dom.sortMenuLabel.textContent = `${SORT_LABELS[state.sortKey] || '名称'} ${arrow}`;
+  }
+  dom.sortMenu?.querySelectorAll('[data-sort-option]').forEach(btn => {
+    const isActive = btn.dataset.sortOption === state.sortKey;
+    btn.classList.toggle('active', isActive);
+    const ind = btn.querySelector('.sort-item-indicator');
+    if (ind) ind.textContent = isActive ? arrow : '';
+  });
+}
+
+dom.btnSortMenu?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!dom.sortMenu) return;
+  const nextOpen = dom.sortMenu.hidden;
+  dom.sortMenu.hidden = !nextOpen;
+  dom.btnSortMenu.setAttribute('aria-expanded', String(nextOpen));
+});
+
+dom.sortMenu?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-sort-option]');
+  if (!btn) return;
+  const nextKey = btn.dataset.sortOption;
+  if (state.sortKey === nextKey) {
+    state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+  } else {
+    state.sortKey = nextKey;
+    // 大小与修改时间默认降序（先看最大/最新），名称默认升序
+    state.sortDir = (nextKey === 'size' || nextKey === 'date') ? 'desc' : 'asc';
+  }
+  closeSortMenu();
+  renderFileList();
+});
+
+document.addEventListener('click', e => {
+  if (isSortMenuOpen() && dom.sortMenuWrap && !dom.sortMenuWrap.contains(e.target)) {
+    closeSortMenu();
+  }
+});
 
 export function setTypeFilter(type) {
   if (!TYPE_FILTER_LABELS[type]) type = 'all';
@@ -527,6 +609,7 @@ export function renderFileList() {
   renderSidebarTree();
   updateTopbarTitle();
   updateStorageUI();
+  syncSortMenuUI();
 
   if (dom.filterBanner && dom.filterBannerText) {
     dom.filterBanner.hidden = !isFiltered;
@@ -546,9 +629,9 @@ export function renderFileList() {
       if (currentFilesSize > 0) {
         text += ` (${formatSize(currentFilesSize)})`;
       }
-      dom.fileCount.textContent = text;
+      dom.fileCount.innerHTML = `<span class="count-full">${escapeHtml(text)}</span><span class="count-short">${totalCount} 项</span>`;
     } else {
-      dom.fileCount.textContent = '';
+      dom.fileCount.innerHTML = '';
     }
   }
 
@@ -729,7 +812,9 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
       <input type="checkbox" class="custom-checkbox grid-item-checkbox item-checkbox" data-key="${escapeHtml(folderPrefix)}" ${isSelected ? 'checked' : ''} aria-label="选择文件夹" />
       ${buildGridActionsHtml(true)}
       <div class="grid-media-box">
-        ${renderFileBadge('folder', 'lg')}
+        <div class="grid-stage-card is-folder">
+          ${renderFileBadge('folder', 'lg')}
+        </div>
       </div>
       <span class="grid-item-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
       <span class="grid-item-sub">文件夹</span>`;
@@ -744,12 +829,22 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
     const showThumb = isThumbnailSupported(file.key);
+    const rawExt = getExt(file.key);
+    const extLabel = rawExt && rawExt.length <= 5 ? rawExt.toUpperCase() : '';
     const mediaHtml = showThumb
       ? `<div class="grid-thumb-wrap">
            <img class="grid-thumb" src="${escapeHtml(buildMediaUrl(file.key, file.etag || file.uploaded))}" alt="${escapeHtml(name)}" loading="lazy" decoding="async" />
-           <div class="grid-thumb-fallback" hidden>${renderFileBadge(type, 'lg')}</div>
+           <div class="grid-thumb-fallback" hidden>
+             <div class="grid-stage-card is-${type}">
+               ${renderFileBadge(type, 'lg')}
+               ${extLabel ? `<span class="grid-ext-pill">${escapeHtml(extLabel)}</span>` : ''}
+             </div>
+           </div>
          </div>`
-      : renderFileBadge(type, 'lg');
+      : `<div class="grid-stage-card is-${type}">
+           ${renderFileBadge(type, 'lg')}
+           ${extLabel ? `<span class="grid-ext-pill">${escapeHtml(extLabel)}</span>` : ''}
+         </div>`;
 
     const lastSlash = file.key.lastIndexOf('/');
     const parentDir = lastSlash >= 0 ? file.key.slice(0, lastSlash + 1) : '';
@@ -846,4 +941,6 @@ export function applyViewMode() {
   dom.fileGridView.hidden = isList || state.loading;
   dom.btnViewList.classList.toggle('active', isList);
   dom.btnViewGrid.classList.toggle('active', !isList);
+  document.body.classList.toggle('view-grid', !isList);
+  syncSortMenuUI();
 }

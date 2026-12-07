@@ -14,6 +14,7 @@ import {
   getFileType,
   escapeHtml,
   renderSvgIcon,
+  renderFileBadge,
 } from './config.js';
 import { state, dom, openOverlayModal, closeOverlayModal, isModalVisible } from './state.js';
 import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js';
@@ -1309,7 +1310,7 @@ export async function openPreview(file) {
   const type = getFileType(file.key);
   const ext = getExt(file.key);
 
-  dom.previewIcon.innerHTML = renderSvgIcon(type, 26);
+  dom.previewIcon.innerHTML = renderFileBadge(type, 'sm');
   dom.previewFilename.textContent = name;
   dom.previewMeta.textContent = `${formatSize(file.size)}${file.uploaded ? ' · ' + formatDate(file.uploaded) : ''}`;
   const isDocMode = type === 'pdf' || type === 'word' || type === 'excel' || type === 'zip' || type === 'text' || type === 'code';

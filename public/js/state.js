@@ -100,6 +100,10 @@ export const dom = {
 
   btnViewList:          $('btn-view-list'),
   btnViewGrid:          $('btn-view-grid'),
+  sortMenuWrap:         $('sort-menu-wrap'),
+  btnSortMenu:          $('btn-sort-menu'),
+  sortMenuLabel:        $('sort-menu-label'),
+  sortMenu:             $('sort-menu'),
   btnLogout:            $('btn-logout'),
 
   btnUpload:            $('btn-upload'),

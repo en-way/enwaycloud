@@ -23,6 +23,8 @@ import {
   openDrawer,
   closeDrawer,
   isDrawerOpen,
+  isSortMenuOpen,
+  closeSortMenu,
   clearSelection,
   expandAncestors,
 } from './js/ui.js';
@@ -352,6 +354,7 @@ document.addEventListener('keydown', e => {
     if (isModalVisible(dom.previewModal)) { closePreview(); return; }
     if (isRowSheetOpen())                 { closeRowSheet(); return; }
     if (isFabMenuOpen())                  { closeFabMenu(); return; }
+    if (isSortMenuOpen())                 { closeSortMenu(); return; }
     if (isDrawerOpen())                   { closeDrawer(); return; }
     if (state.selectedKeys.size > 0)      { clearSelection(); return; }
   }
