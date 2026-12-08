@@ -17,7 +17,7 @@
  * POST   /api/file?action=move                          → 移动/重命名
  */
 
-import { sanitizeKey, jsonResponse, withHeaders, isEtagMatch } from './_utils.js';
+import { sanitizeKey, isValidKeyByteLength, jsonResponse, withHeaders, isEtagMatch } from './_utils.js';
 
 const MAX_EDGE_CACHE_BYTES = 15 * 1024 * 1024; // 15 MB，防止 Workers 128MB 内存下 tee() 慢读 OOM
 const MAX_SIMPLE_PUT_BYTES = 100 * 1024 * 1024; // 普通 PUT 请求体硬上限 100 MB
@@ -334,6 +334,9 @@ async function handlePut(request, env, context) {
   if (!key || key.endsWith('/')) {
     return jsonResponse({ error: '缺少有效的文件 key 参数（不能以 / 结尾）' }, 400);
   }
+  if (!isValidKeyByteLength(key)) {
+    return jsonResponse({ error: '文件路径长度超过 1024 字节上限' }, 400);
+  }
 
   const contentLength = Number(request.headers.get('Content-Length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_SIMPLE_PUT_BYTES) {
@@ -369,6 +372,9 @@ async function handleMkdir(request, env, context) {
   if (!key.endsWith('/')) {
     key = key + '/';
   }
+  if (!isValidKeyByteLength(key)) {
+    return jsonResponse({ error: '文件夹路径长度超过 1024 字节上限' }, 400);
+  }
 
   try {
     await env.R2_BUCKET.put(key, new Uint8Array(0), {
@@ -392,6 +398,9 @@ async function handleCreateMultipart(request, env) {
 
   if (!key || key.endsWith('/')) {
     return jsonResponse({ error: '缺少有效的文件 key 参数（不能以 / 结尾）' }, 400);
+  }
+  if (!isValidKeyByteLength(key)) {
+    return jsonResponse({ error: '文件路径长度超过 1024 字节上限' }, 400);
   }
 
   const contentLength = Number(request.headers.get('Content-Length'));
@@ -458,6 +467,9 @@ async function handleCompleteMultipart(request, env, context) {
 
   if (!key || key.endsWith('/')) {
     return jsonResponse({ error: '缺少有效的文件 key 参数（不能以 / 结尾）' }, 400);
+  }
+  if (!isValidKeyByteLength(key)) {
+    return jsonResponse({ error: '文件路径长度超过 1024 字节上限' }, 400);
   }
 
   const contentLength = Number(request.headers.get('Content-Length'));
@@ -696,11 +708,21 @@ async function handleMove(request, env, context) {
     const affectedCacheKeys = [];
     const copiedEntries = [];
 
-    // 预校验自包含目录移动，避免并发执行中途返回 400
+    // 预校验自包含目录移动、Key 长度上限以及批内重复源/目标路径（杜绝并发覆盖竞态）
+    const seenFromKeys = new Set();
+    const seenToKeys = new Set();
     for (const item of validItems) {
       if (item.from && item.to && item.from.endsWith('/') && item.to.startsWith(item.from)) {
         return jsonResponse({ error: '不能将文件夹移动到自身或其子目录下' }, 400);
       }
+      if (!isValidKeyByteLength(item.from) || !isValidKeyByteLength(item.to)) {
+        return jsonResponse({ error: '源路径或目标路径长度超过 1024 字节上限' }, 400);
+      }
+      if (seenFromKeys.has(item.from) || seenToKeys.has(item.to)) {
+        return jsonResponse({ error: '批内包含重复的源路径或目标路径，已拒绝执行以防覆盖冲突' }, 400);
+      }
+      seenFromKeys.add(item.from);
+      seenToKeys.add(item.to);
     }
 
     let cursorIdx = 0;

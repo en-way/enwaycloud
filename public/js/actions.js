@@ -527,17 +527,23 @@ async function submitMove() {
   try {
     const { results } = await executeChunkedMove(items, '移动失败');
 
-    const failedSet = new Set(results.filter(r => !r.success).map(r => r.from));
-    const succeededMappings = mappings.filter(m => !failedSet.has(m.from));
+    const failedResults = results.filter(r => !r.success);
+    const succeededResults = results.filter(r => r.success);
 
-    if (succeededMappings.length > 0) {
-      optimisticMoveItems(succeededMappings);
-    }
-
-    if (failedSet.size > 0) {
-      showToast(`部分项目移动失败（成功 ${succeededMappings.length} 项，失败 ${failedSet.size} 项）`, 'warning');
+    if (failedResults.length === 0) {
+      if (mappings.length > 0) {
+        optimisticMoveItems(mappings);
+      }
+      showToast(`成功移动 ${mappings.length} 个项目`, 'success');
     } else {
-      showToast(`成功移动 ${succeededMappings.length} 个项目`, 'success');
+      // 存在部分失败（如目录内某子文件冲突）时，按后端逐对象成功明细精确更新，避免误移失败子文件
+      const exactMappings = succeededResults
+        .filter(r => r.from && r.to)
+        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/') }));
+      if (exactMappings.length > 0) {
+        optimisticMoveItems(exactMappings);
+      }
+      showToast(`部分项目移动失败（成功 ${succeededResults.length} 项，失败 ${failedResults.length} 项）`, 'warning');
     }
     closeMoveModal();
   } catch (err) {

@@ -359,7 +359,13 @@ document.addEventListener('keydown', e => {
     if (state.selectedKeys.size > 0)      { clearSelection(); return; }
   }
   if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r' && !e.shiftKey)) {
-    if (!dom.app.hidden) {
+    const anyModalOpen =
+      isModalVisible(dom.previewModal) ||
+      isModalVisible(dom.confirmModal) ||
+      isModalVisible(dom.mkdirModal) ||
+      isModalVisible(dom.renameModal) ||
+      isModalVisible(dom.moveModal);
+    if (!dom.app.hidden && !anyModalOpen) {
       e.preventDefault();
       clearDirCache();
       loadFiles(state.currentPrefix, true);

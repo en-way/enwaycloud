@@ -60,9 +60,52 @@ export function loadHeicToModule() {
 }
 
 const XLSX_VENDOR_SRC = '/vendor/xlsx.full.min.js?v=0.20.3';
+const MAX_ZIP_DISPLAY_ENTRIES = 500;
+const MAX_ZIP_EXTRACT_BYTES = 100 * 1024 * 1024; // 单文件本地解压上限 100 MB，防 ZIP 炸弹导致 OOM
 
 const DOCX_SAFE_URL_RE = /^(?:https?:|mailto:|blob:|#|data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,)/i;
 const DOCX_DANGEROUS_SELECTOR = 'script, iframe, object, embed, meta, base, form, link, applet, frame, frameset';
+
+/**
+ * 渲染前使用已加载的 JSZip 预清洗 word/*.xml 中异常非十六进制 w:sym/@char，
+ * 杜绝 docx-preview 在 innerHTML 拼接瞬间触发未净化的同源图片预解析请求
+ * @param {Blob} blob
+ * @returns {Promise<Blob>}
+ */
+async function sanitizeDocxZipBlob(blob) {
+  if (!window.JSZip) return blob;
+  try {
+    const zip = await window.JSZip.loadAsync(blob);
+    let modified = false;
+    const xmlFiles = [];
+    zip.forEach((relPath, entry) => {
+      if (!entry.dir && /^word\/.*\.xml$/i.test(relPath)) {
+        xmlFiles.push({ relPath, entry });
+      }
+    });
+    for (const { relPath, entry } of xmlFiles) {
+      const xml = await entry.async('string');
+      if (!xml.includes(':sym') && !xml.includes('<sym')) continue;
+      const cleaned = xml.replace(
+        /(<(?:\w+:)?sym\b[^>]*?\b(?:\w+:)?char\s*=\s*["'])([^"']*)(["'])/gi,
+        (match, pre, val, quote) => {
+          const trimmed = val.trim();
+          if (/^[0-9a-fA-F]{1,6}$/.test(trimmed)) return match;
+          modified = true;
+          const hexPrefix = trimmed.match(/^[0-9a-fA-F]{1,6}/);
+          return `${pre}${hexPrefix ? hexPrefix[0] : '20'}${quote}`;
+        }
+      );
+      if (cleaned !== xml) {
+        zip.file(relPath, cleaned);
+      }
+    }
+    if (!modified) return blob;
+    return await zip.generateAsync({ type: 'blob' });
+  } catch (_) {
+    return blob;
+  }
+}
 
 /**
  * 净化 docx-preview 渲染后的 ShadowRoot，剥离危险标签/事件/协议/外链 CSS 并收集全部 blob: URL 以便关闭回收
@@ -812,7 +855,10 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
     shadowRoot.appendChild(shadowStyleBox);
     shadowRoot.appendChild(shadowBodyBox);
 
-    await window.docx.renderAsync(blob, shadowBodyBox, shadowStyleBox, {
+    const safeBlob = await sanitizeDocxZipBlob(blob);
+    if (!isPreviewSessionActive(sessionId)) return;
+
+    await window.docx.renderAsync(safeBlob, shadowBodyBox, shadowStyleBox, {
       className: 'docx',
       inWrapper: true,
       ignoreWidth: false,
@@ -1152,8 +1198,9 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
     dom.previewBody.querySelector('#btn-zip-dl')?.addEventListener('click', () => downloadFile(file.key));
 
     const listWrap = dom.previewBody.querySelector('#zip-list-container');
+    const displayEntries = entries.slice(0, MAX_ZIP_DISPLAY_ENTRIES);
     let listHtml = '';
-    entries.forEach((e, idx) => {
+    displayEntries.forEach((e, idx) => {
       const icon = e.isDir ? renderSvgIcon('folder', 16) : renderSvgIcon(getFileType(e.path), 16);
       const sizeText = e.isDir ? '文件夹' : formatSize(e.size);
       const dateText = e.date ? formatDate(e.date.toISOString()) : '';
@@ -1170,13 +1217,20 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
           </div>
         </div>`;
     });
+    if (entries.length > MAX_ZIP_DISPLAY_ENTRIES) {
+      listHtml += `<div style="padding:14px;text-align:center;font-size:12.5px;color:#6E6E73">仅展示前 ${MAX_ZIP_DISPLAY_ENTRIES} 项（共 ${entries.length} 项），完整内容请点击右上角「下载整包」</div>`;
+    }
     listWrap.innerHTML = listHtml;
 
     listWrap.addEventListener('click', async e => {
       const btn = e.target.closest('[data-zip-idx]');
       if (!btn || btn.disabled) return;
-      const entry = entries[Number(btn.dataset.zipIdx)];
+      const entry = displayEntries[Number(btn.dataset.zipIdx)];
       if (!entry || entry.isDir || !entry.zipEntry) return;
+      if (entry.size > MAX_ZIP_EXTRACT_BYTES) {
+        showToast('单文件解压体积超过 100 MB，请点击「下载整包」在本地解压', 'warning');
+        return;
+      }
       btn.disabled = true;
       const prevText = btn.textContent;
       btn.textContent = '提取中';

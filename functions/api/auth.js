@@ -18,6 +18,8 @@ import {
 
 const MAX_AUTH_FAILURES = 8;
 const AUTH_WINDOW_SECONDS = 300; // 5 分钟滑动锁定窗口
+const MAX_AUTH_BODY_BYTES = 4096; // 登录 JSON 请求体硬上限 4 KB，防未鉴权内存/CPU DoS
+const rlEncoder = new TextEncoder();
 
 function getClientIp(request) {
   const cfIp = request.headers.get('CF-Connecting-IP');
@@ -27,10 +29,20 @@ function getClientIp(request) {
   return 'unknown';
 }
 
-function buildRateLimitKey(ip) {
-  return new Request(`https://rate-limit.internal/auth-fail/${encodeURIComponent(ip)}`, {
-    method: 'GET',
-  });
+async function buildRateLimitKey(request, env, ip) {
+  const secret = (env && (env.SESSION_SECRET || env.DRIVE_PASSWORD)) || 'enwaycloud';
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    rlEncoder.encode(`auth-rl-v1:${secret}:${ip}`)
+  );
+  const hex = Array.from(new Uint8Array(digest).slice(0, 16))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+  // 必须使用当前真实请求 origin（归属 Cloudflare Zone/Pages 域名），否则 caches.default 会静默丢弃
+  const u = new URL(request.url);
+  u.pathname = `/__internal/rl/${hex}`;
+  u.search = '';
+  return new Request(u.toString(), { method: 'GET' });
 }
 
 async function readFailureState(cache, rlKey) {
@@ -78,7 +90,7 @@ export async function onRequestPost(context) {
   }
 
   const cache = typeof caches !== 'undefined' ? caches.default : null;
-  const rlKey = buildRateLimitKey(getClientIp(request));
+  const rlKey = await buildRateLimitKey(request, env, getClientIp(request));
   const failState = await readFailureState(cache, rlKey);
   if (failState.count >= MAX_AUTH_FAILURES && failState.resetAt > Date.now()) {
     const retryAfter = Math.max(1, Math.ceil((failState.resetAt - Date.now()) / 1000));
@@ -94,9 +106,18 @@ export async function onRequestPost(context) {
     );
   }
 
+  const contentLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_AUTH_BODY_BYTES) {
+    return jsonResponse({ error: 'Payload Too Large', message: '登录请求体过大' }, 413);
+  }
+
   let body = null;
   try {
-    body = await request.json();
+    const rawText = await request.text();
+    if (rlEncoder.encode(rawText).byteLength > MAX_AUTH_BODY_BYTES) {
+      return jsonResponse({ error: 'Payload Too Large', message: '登录请求体过大' }, 413);
+    }
+    body = JSON.parse(rawText);
   } catch (_) {
     return jsonResponse({ error: 'Bad Request', message: '请求体必须为有效 JSON' }, 400);
   }

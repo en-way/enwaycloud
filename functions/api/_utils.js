@@ -28,6 +28,17 @@ export function sanitizeKey(key) {
 }
 
 /**
+ * 校验对象 Key 的 UTF-8 字节长度（Cloudflare R2 上限 1024 字节）
+ * @param {string} key
+ * @param {number} maxBytes
+ * @returns {boolean}
+ */
+export function isValidKeyByteLength(key, maxBytes = 1024) {
+  if (!key || typeof key !== 'string') return false;
+  return encoder.encode(key).byteLength <= maxBytes;
+}
+
+/**
  * 构造 JSON 响应（默认禁止缓存）
  * @param {object} data
  * @param {number} status
