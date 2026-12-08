@@ -11,6 +11,7 @@ import {
   clearDirCache,
   extractVirtualDir,
   updateStorageUI,
+  bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
 } from './js/cache.js';
 import {
@@ -40,6 +41,7 @@ import {
   isRowSheetOpen,
   closeFabMenu,
   isFabMenuOpen,
+  abortActiveZipDownload,
   registerActionNavHandlers,
 } from './js/actions.js';
 
@@ -98,6 +100,7 @@ function showLogin() {
 
 window.addEventListener('auth:unauthorized', () => {
   if (!dom.app.hidden) {
+    abortActiveZipDownload(false);
     clearDirCache({ clearProgress: true });
     state.currentPrefix = '';
     state.files = [];
@@ -165,6 +168,7 @@ dom.togglePassword.addEventListener('click', () => {
 });
 
 async function handleLogout() {
+  abortActiveZipDownload(false);
   closeDrawer();
   closeFabMenu();
   closeRowSheet();
@@ -267,6 +271,7 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       if (data.all) {
         state.allObjects = data.objects || [];
         state.isVirtualTree = !data.truncated;
+        bumpVirtualTreeVersion();
         saveVirtualTreeToStorage();
 
         const vData = extractVirtualDir(prefix);
@@ -325,7 +330,7 @@ document.querySelectorAll('.file-table th[data-sort]').forEach(th => {
       state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
     } else {
       state.sortKey = key;
-      state.sortDir = 'asc';
+      state.sortDir = (key === 'size' || key === 'date') ? 'desc' : 'asc';
     }
     renderFileList();
   });

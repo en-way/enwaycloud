@@ -136,6 +136,14 @@ export const dom = {
   btnClearDone:         $('btn-clear-done'),
   btnClosePanel:        $('btn-close-panel'),
 
+  zipPanel:             $('zip-panel'),
+  zipPanelTitle:        $('zip-panel-title'),
+  zipPanelBadge:        $('zip-panel-badge'),
+  zipPanelStatus:       $('zip-panel-status'),
+  zipPanelPercent:      $('zip-panel-percent'),
+  zipProgressFill:      $('zip-progress-fill'),
+  btnZipCancel:         $('btn-zip-cancel'),
+
   fabAdd:               $('fab-add'),
   fabBackdrop:          $('fab-backdrop'),
   fabMenu:              $('fab-menu'),
@@ -180,6 +188,7 @@ export const dom = {
   btnMkdirSubmit:     $('btn-mkdir-submit'),
 
   confirmModal:       $('confirm-modal'),
+  confirmIcon:        $('confirm-icon'),
   confirmTitle:       $('confirm-title'),
   confirmMessage:     $('confirm-message'),
   btnConfirmCancel:   $('btn-confirm-cancel'),

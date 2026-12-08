@@ -24,6 +24,10 @@ export const MAX_RICH_PREVIEW_BYTES = 30 * 1024 * 1024;      // DOCX/XLSX/ZIP �
 export const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;          // 网格原图缩略图上限 5 MB（大图改示分色舞台）
 export const SMALL_PDF_DIRECT_BYTES = 3 * 1024 * 1024;       // <= 3 MB 小 PDF 走单次完整请求命中缓存
 export const PDF_RANGE_CHUNK_BYTES = 512 * 1024;             // > 3 MB 大 PDF Range 单片 512 KB（削减 87.5% 请求数）
+export const ZIP_CONFIRM_BYTES = 100 * 1024 * 1024;          // 文件夹打包 > 100 MB 二次确认
+export const ZIP_CONFIRM_FILES = 200;                        // 文件夹打包 > 200 个文件二次确认
+export const ZIP_HARD_LIMIT_BYTES = 300 * 1024 * 1024;       // 文件夹打包 > 300 MB 拦截防浏览器 OOM
+export const ZIP_FETCH_CONCURRENCY = 4;                      // 文件夹打包 4 路并发拉取
 export const MAX_HEIC_CACHE_ITEMS = 15;                      // HEIC 解码 ObjectURL 缓存上限
 export const MAX_TEXT_CACHE_ITEMS = 10;                      // 文本预览 LRU 条数上限
 export const MAX_TEXT_CACHE_BYTES = 8 * 1024 * 1024;         // 文本预览 LRU 内存上限 8 MB

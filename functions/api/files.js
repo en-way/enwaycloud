@@ -3,11 +3,14 @@
  * 处理文件目录列表查询 (集成全盘虚拟树单次扫描与 Cloudflare Edge 目录缓存)
  *
  * GET /api/files?prefix=folder/&cursor=xxx
- * GET /api/files?all=1              // 全盘轻量虚拟树索引扫描 (整盘仅消耗 1 次 Class A)
- * GET /api/files?refresh=1          // 强制穿透 Edge 缓存并刷新
+ * GET /api/files?prefix=folder/&recursive=1 // 降级模式下按需递归展开目录文件（供文件夹 ZIP 打包）
+ * GET /api/files?all=1                      // 全盘轻量虚拟树索引扫描 (整盘仅消耗 1 次 Class A)
+ * GET /api/files?refresh=1                  // 强制穿透 Edge 缓存并刷新
  */
 
 import { sanitizeKey, jsonResponse, withHeaders } from './_utils.js';
+
+const MAX_RECURSIVE_PAGES = 3; // 按需递归列表最多扫描 3 页（3000 对象），防止超深目录耗尽子请求配额
 
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -20,6 +23,7 @@ export async function onRequestGet(context) {
 
     const url = new URL(request.url);
     const isAll = url.searchParams.get('all') === '1';
+    const isRecursive = url.searchParams.get('recursive') === '1';
     const isRefresh = url.searchParams.get('refresh') === '1';
     let prefix = sanitizeKey(url.searchParams.get('prefix') || '');
     if (prefix && !prefix.endsWith('/')) {
@@ -30,7 +34,7 @@ export async function onRequestGet(context) {
 
     // 1. Cloudflare Edge CDN 目录缓存检查（严格规范化缓存键，与 purgeEdgeCache 100% 对齐）
     const cache = typeof caches !== 'undefined' ? caches.default : null;
-    const isCacheable = Boolean(cache && !cursor && (isAll || limit === 1000));
+    const isCacheable = Boolean(cache && !cursor && !isRecursive && (isAll || limit === 1000));
     let cacheKey = null;
     if (isCacheable) {
       const canonicalUrl = new URL(request.url);
@@ -88,7 +92,66 @@ export async function onRequestGet(context) {
       return withHeaders(edgeResponse, { 'Cache-Control': 'private, no-cache' });
     }
 
-    // 3. 策略二：按需单目录查询模式 (带 delimiter)
+    // 2.5 策略二：按需递归展开目录文件 (?prefix=folder/&recursive=1，仅降级模式打包下载触发)
+    if (isRecursive) {
+      if (!prefix) {
+        return jsonResponse({ error: '递归查询必须指定有效目录前缀' }, 400);
+      }
+
+      const files = [];
+      const emptyDirs = [];
+      let totalSize = 0;
+      let nextCursor = cursor;
+      let truncated = false;
+      let page = 0;
+
+      while (page < MAX_RECURSIVE_PAGES) {
+        const listed = await env.R2_BUCKET.list({
+          prefix,
+          cursor: nextCursor,
+          limit: 1000,
+        });
+
+        for (const obj of (listed.objects || [])) {
+          if (!obj?.key || obj.key === prefix) continue;
+          if (obj.key.endsWith('/') && (obj.size || 0) === 0) {
+            emptyDirs.push(obj.key);
+            continue;
+          }
+          const size = obj.size || 0;
+          totalSize += size;
+          files.push({
+            key: obj.key,
+            size,
+            uploaded: obj.uploaded ? obj.uploaded.toISOString() : null,
+            httpMetadata: obj.httpMetadata || {},
+            etag: obj.etag || null,
+          });
+        }
+
+        page++;
+        if (listed.truncated && listed.cursor) {
+          nextCursor = listed.cursor;
+          truncated = true;
+        } else {
+          truncated = false;
+          nextCursor = null;
+          break;
+        }
+      }
+
+      return jsonResponse({
+        prefix,
+        recursive: true,
+        files,
+        emptyDirs,
+        totalSize,
+        truncated,
+        cursor: truncated ? nextCursor : null,
+      }, 200, { 'Cache-Control': 'private, no-cache' });
+    }
+
+    // 3. 策略三：按需单目录查询模式 (带 delimiter)
     const listed = await env.R2_BUCKET.list({
       prefix,
       delimiter: '/',

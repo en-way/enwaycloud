@@ -63,15 +63,32 @@ export function showToast(message, type = 'info', duration = 3000) {
   }, duration);
 }
 
+const CONFIRM_ICONS = {
+  danger: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
+  primary: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>`,
+};
+
 let activeConfirmCancel = null;
 
-export function showConfirm(title, message) {
+export function showConfirm(title, message, options = {}) {
   if (typeof activeConfirmCancel === 'function') {
     activeConfirmCancel();
   }
+  const variant = options.variant === 'primary' ? 'primary' : 'danger';
+  const okText = options.okText || (variant === 'primary' ? '确认' : '确认删除');
+
   return new Promise(resolve => {
     dom.confirmTitle.textContent = title;
     dom.confirmMessage.textContent = message;
+    if (dom.confirmIcon) {
+      dom.confirmIcon.classList?.toggle('danger', variant === 'danger');
+      dom.confirmIcon.innerHTML = CONFIRM_ICONS[variant];
+    }
+    if (dom.btnConfirmOk) {
+      dom.btnConfirmOk.textContent = okText;
+      dom.btnConfirmOk.classList?.toggle('btn-danger', variant === 'danger');
+      dom.btnConfirmOk.classList?.toggle('btn-primary', variant === 'primary');
+    }
     openOverlayModal(dom.confirmModal);
 
     const onOk = () => { cleanup(); resolve(true); };

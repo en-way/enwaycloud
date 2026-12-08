@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261208_03" />
+  <link rel="stylesheet" href="/style.css?v=20261208_04" />
   <link rel="modulepreload" href="/js/config.js" />
   <link rel="modulepreload" href="/js/state.js" />
   <link rel="modulepreload" href="/js/api.js" />
@@ -391,29 +391,55 @@
       </main>
     </div>
 
-    <!-- 右下角可折叠悬浮上传队列卡片 -->
-    <div id="upload-panel" class="upload-panel" hidden>
-      <div class="upload-panel-header">
-        <button id="btn-toggle-upload-panel" class="upload-panel-toggle" type="button" aria-expanded="true" title="折叠或展开上传队列">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="17 8 12 3 7 8"/>
-            <line x1="12" x2="12" y1="3" y2="15"/>
-          </svg>
-          <span>上传队列</span>
-          <span id="upload-panel-badge" class="upload-panel-badge">0</span>
-          <svg class="upload-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <polyline points="6 9 12 15 18 9"/>
-          </svg>
-        </button>
-        <div class="upload-panel-actions">
-          <button id="btn-clear-done" class="btn btn-ghost btn-xs" type="button">清除已完成</button>
-          <button id="btn-close-panel" class="btn-icon btn-xs" type="button" aria-label="关闭面板">✕</button>
+    <!-- 右下角统一悬浮卡片栈（打包下载进度卡 + 可折叠上传队列卡片，自动防重叠） -->
+    <div class="floating-panels-stack">
+      <div id="zip-panel" class="zip-panel" hidden role="status" aria-live="polite">
+        <div class="zip-panel-header">
+          <div class="zip-panel-title-wrap">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 8v13H3V8"/>
+              <path d="M1 3h22v5H1z"/>
+              <path d="M10 12h4"/>
+            </svg>
+            <span id="zip-panel-title" class="zip-panel-title">正在打包下载</span>
+            <span id="zip-panel-badge" class="upload-panel-badge">0/0</span>
+          </div>
+          <button id="btn-zip-cancel" class="btn btn-ghost btn-xs zip-cancel-btn" type="button">取消</button>
+        </div>
+        <div class="zip-panel-body">
+          <div class="zip-panel-meta-row">
+            <span id="zip-panel-status" class="zip-panel-status">准备中...</span>
+            <span id="zip-panel-percent" class="zip-panel-percent">0%</span>
+          </div>
+          <div class="zip-progress-track">
+            <div id="zip-progress-fill" class="zip-progress-fill"></div>
+          </div>
         </div>
       </div>
-      <div class="upload-list-collapse">
-        <div class="upload-list-inner">
-          <div id="upload-list" class="upload-list"></div>
+
+      <div id="upload-panel" class="upload-panel" hidden>
+        <div class="upload-panel-header">
+          <button id="btn-toggle-upload-panel" class="upload-panel-toggle" type="button" aria-expanded="true" title="折叠或展开上传队列">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" x2="12" y1="3" y2="15"/>
+            </svg>
+            <span>上传队列</span>
+            <span id="upload-panel-badge" class="upload-panel-badge">0</span>
+            <svg class="upload-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"/>
+            </svg>
+          </button>
+          <div class="upload-panel-actions">
+            <button id="btn-clear-done" class="btn btn-ghost btn-xs" type="button">清除已完成</button>
+            <button id="btn-close-panel" class="btn-icon btn-xs" type="button" aria-label="关闭面板">✕</button>
+          </div>
+        </div>
+        <div class="upload-list-collapse">
+          <div class="upload-list-inner">
+            <div id="upload-list" class="upload-list"></div>
+          </div>
         </div>
       </div>
     </div>
@@ -629,7 +655,7 @@
   ═══════════════════════════════════════════════ -->
   <div id="confirm-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal-box">
-      <div class="modal-icon-badge danger">
+      <div id="confirm-icon" class="modal-icon-badge danger">
         <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 6h18"/>
           <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
@@ -712,6 +738,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261208_03"></script>
+  <script type="module" src="/app.js?v=20261208_04"></script>
 </body>
 </html>

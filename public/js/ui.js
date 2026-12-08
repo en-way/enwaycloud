@@ -17,7 +17,37 @@ import {
 } from './config.js';
 import { state, dom, syncBodyScrollLock } from './state.js';
 import { buildMediaUrl } from './api.js';
-import { dirCache, updateStorageUI } from './cache.js';
+import { dirCache, updateStorageUI, getFolderStats } from './cache.js';
+
+export function formatFolderMeta(stats) {
+  if (!stats) {
+    return {
+      sizeText: '—',
+      dateText: '—',
+      listSubText: '文件夹',
+      gridSubText: '文件夹',
+    };
+  }
+  const sizeText = formatSize(stats.size);
+  const dateText = formatDate(stats.latestUploaded);
+  const hasDate = dateText !== '—';
+  if (stats.fileCount === 0) {
+    const label = stats.subfolderCount > 0 ? `${stats.subfolderCount} 个子目录` : '空文件夹';
+    return {
+      sizeText,
+      dateText,
+      listSubText: hasDate ? `${label} · ${dateText}` : label,
+      gridSubText: label,
+    };
+  }
+  const countAndSize = `${stats.fileCount} 个文件 · ${sizeText}`;
+  return {
+    sizeText,
+    dateText,
+    listSubText: hasDate ? `${countAndSize} · ${dateText}` : countAndSize,
+    gridSubText: countAndSize,
+  };
+}
 
 const TYPE_FILTER_LABELS = {
   all:     '全部文件',
@@ -465,9 +495,22 @@ function getSortedItems() {
   const sortedFolders = [...folders].sort((a, b) => {
     const nameA = getFileName(a).toLowerCase();
     const nameB = getFileName(b).toLowerCase();
-    return sortKey === 'name'
-      ? (sortDir === 'asc' ? nameA.localeCompare(nameB) : nameB.localeCompare(nameA))
-      : 0;
+    if (sortKey === 'name') {
+      return sortDir === 'asc' ? nameA.localeCompare(nameB) : nameB.localeCompare(nameA);
+    }
+    if (sortKey === 'size') {
+      const sa = getFolderStats(a)?.size ?? -1;
+      const sb = getFolderStats(b)?.size ?? -1;
+      if (sa !== sb) return sortDir === 'asc' ? sa - sb : sb - sa;
+      return nameA.localeCompare(nameB);
+    }
+    if (sortKey === 'date') {
+      const da = getFolderStats(a)?.latestTs ?? 0;
+      const db = getFolderStats(b)?.latestTs ?? 0;
+      if (da !== db) return sortDir === 'asc' ? da - db : db - da;
+      return nameA.localeCompare(nameB);
+    }
+    return 0;
   });
 
   const sortedFiles = [...files].sort((a, b) => {
@@ -531,14 +574,16 @@ export function updateSelectionUI() {
     dom.selectionCount.textContent = `已选择 ${count} 项`;
   }
 
-  // 统一安全排序：下载 → 移动 → 重命名 → 删除 | 取消（仅选文件夹时置灰禁用批量下载）
-  const downloadableCount = Array.from(state.selectedKeys).filter(k => !k.endsWith('/')).length;
+  // 统一安全排序：下载 → 移动 → 重命名 → 删除 | 取消（含文件夹自动切换为打包下载）
+  const hasSelectedFolder = Array.from(state.selectedKeys).some(k => k.endsWith('/'));
   if (dom.btnBatchDownload) {
-    dom.btnBatchDownload.disabled = !hasSelection || downloadableCount === 0;
-    dom.btnBatchDownload.title = (hasSelection && downloadableCount === 0)
-      ? '文件夹不支持直接下载'
-      : '下载勾选项';
-    dom.textBatchDownload.textContent = downloadableCount > 1 ? `下载 (${downloadableCount})` : '下载';
+    dom.btnBatchDownload.disabled = !hasSelection;
+    dom.btnBatchDownload.title = hasSelectedFolder ? '打包为 ZIP 下载' : '下载勾选项';
+    if (hasSelectedFolder) {
+      dom.textBatchDownload.textContent = count > 1 ? `打包下载 (${count})` : '打包下载';
+    } else {
+      dom.textBatchDownload.textContent = count > 1 ? `下载 (${count})` : '下载';
+    }
   }
   if (dom.btnBatchMove) {
     dom.btnBatchMove.disabled = !hasSelection;
@@ -625,9 +670,17 @@ export function renderFileList() {
       if (sortedFolders.length > 0) parts.push(`${sortedFolders.length} 文件夹`);
       if (sortedFiles.length > 0) parts.push(`${sortedFiles.length} 文件`);
       let text = parts.join(' · ');
-      const currentFilesSize = sortedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
-      if (currentFilesSize > 0) {
-        text += ` (${formatSize(currentFilesSize)})`;
+      let currentTotalSize = sortedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+      if (!isFiltered && sortedFolders.length > 0) {
+        for (const folderPrefix of sortedFolders) {
+          const stat = getFolderStats(folderPrefix);
+          if (stat && stat.size > 0) {
+            currentTotalSize += stat.size;
+          }
+        }
+      }
+      if (currentTotalSize > 0) {
+        text += ` (${formatSize(currentTotalSize)})`;
       }
       dom.fileCount.innerHTML = `<span class="count-full">${escapeHtml(text)}</span><span class="count-short">${totalCount} 项</span>`;
     } else {
@@ -655,7 +708,7 @@ function buildRowActionsHtml(isFolder) {
     <div class="row-actions-wrap">
       <div class="row-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="preview" title="${isFolder ? '打开文件夹' : '预览'}">${ROW_ACTION_ICONS.preview}</button>
-        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="download" title="下载">${ROW_ACTION_ICONS.download}</button>`}
+        <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
         <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>
@@ -678,6 +731,7 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
   folders.forEach(folderPrefix => {
     const name = getFileName(folderPrefix) || folderPrefix;
     const isSelected = state.selectedKeys.has(folderPrefix);
+    const folderMeta = formatFolderMeta(getFolderStats(folderPrefix));
     renderedItemMap.set(folderPrefix, { isFolder: true, key: folderPrefix, file: null });
 
     const tr = document.createElement('tr');
@@ -698,12 +752,12 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
           ${renderFileBadge('folder', 'md')}
           <div class="file-name-info">
             <span class="file-name-text folder" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
-            <span class="file-meta-sub">文件夹</span>
+            <span class="file-meta-sub">${escapeHtml(folderMeta.listSubText)}</span>
           </div>
         </div>
       </td>
-      <td class="col-size">—</td>
-      <td class="col-date">—</td>
+      <td class="col-size">${escapeHtml(folderMeta.sizeText)}</td>
+      <td class="col-date">${escapeHtml(folderMeta.dateText)}</td>
       <td class="col-actions">${buildRowActionsHtml(true)}</td>`;
 
     frag.appendChild(tr);
@@ -773,7 +827,7 @@ function buildGridActionsHtml(isFolder) {
   return `
     <div class="grid-card-actions">
       <div class="grid-hover-actions">
-        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="download" title="下载">${ROW_ACTION_ICONS.download}</button>`}
+        <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
         <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>
@@ -796,6 +850,7 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
   folders.forEach(folderPrefix => {
     const name = getFileName(folderPrefix) || folderPrefix;
     const isSelected = state.selectedKeys.has(folderPrefix);
+    const folderMeta = formatFolderMeta(getFolderStats(folderPrefix));
     renderedItemMap.set(folderPrefix, { isFolder: true, key: folderPrefix, file: null });
 
     const item = document.createElement('div');
@@ -817,7 +872,7 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
         </div>
       </div>
       <span class="grid-item-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
-      <span class="grid-item-sub">文件夹</span>`;
+      <span class="grid-item-sub">${escapeHtml(folderMeta.gridSubText)}</span>`;
 
     frag.appendChild(item);
   });

@@ -233,6 +233,128 @@ export function clearHeicCache() {
 }
 
 let lastStorageSignature = '';
+let virtualTreeVersion = 0;
+let cachedFolderStatsVersion = -1;
+let cachedFolderStatsMap = null;
+
+export function bumpVirtualTreeVersion() {
+  virtualTreeVersion++;
+  cachedFolderStatsVersion = -1;
+  cachedFolderStatsMap = null;
+}
+
+/**
+ * 基于全盘虚拟树一次性 O(N * depth) 聚合所有文件夹的递归大小、文件数、直接子目录数与最新修改时间
+ * @param {Array<{key:string,size?:number,uploaded?:string|null}>} allObjects
+ * @returns {Map<string, {size:number,fileCount:number,subfolderCount:number,latestUploaded:string|null,latestTs:number}>}
+ */
+export function computeFolderStatsMap(allObjects) {
+  const rawMap = new Map();
+
+  const ensureEntry = pfx => {
+    let entry = rawMap.get(pfx);
+    if (!entry) {
+      entry = {
+        size: 0,
+        fileCount: 0,
+        subfolders: new Set(),
+        latestUploaded: null,
+        latestTs: 0,
+      };
+      rawMap.set(pfx, entry);
+    }
+    return entry;
+  };
+
+  if (Array.isArray(allObjects)) {
+    for (const obj of allObjects) {
+      if (!obj || typeof obj.key !== 'string' || !obj.key) continue;
+      const isDirPlaceholder = obj.key.endsWith('/') && (Number(obj.size) || 0) === 0;
+      const ts = obj.uploaded ? Date.parse(obj.uploaded) : NaN;
+      const hasValidTs = Number.isFinite(ts) && ts > 0;
+
+      if (isDirPlaceholder) {
+        const parts = obj.key.slice(0, -1).split('/').filter(Boolean);
+        let cur = '';
+        for (let i = 0; i < parts.length; i++) {
+          const parent = cur;
+          cur += parts[i] + '/';
+          const entry = ensureEntry(cur);
+          if (parent) {
+            ensureEntry(parent).subfolders.add(cur);
+          }
+          if (hasValidTs && ts > entry.latestTs) {
+            entry.latestTs = ts;
+            entry.latestUploaded = obj.uploaded;
+          }
+        }
+        continue;
+      }
+
+      const parts = obj.key.split('/').filter(Boolean);
+      const dirDepth = parts.length - 1;
+      if (dirDepth <= 0) continue;
+
+      const fileSize = Math.max(0, Number(obj.size) || 0);
+      let cur = '';
+      for (let i = 0; i < dirDepth; i++) {
+        const parent = cur;
+        cur += parts[i] + '/';
+        const entry = ensureEntry(cur);
+        if (parent) {
+          ensureEntry(parent).subfolders.add(cur);
+        }
+        entry.size += fileSize;
+        entry.fileCount += 1;
+        if (hasValidTs && ts > entry.latestTs) {
+          entry.latestTs = ts;
+          entry.latestUploaded = obj.uploaded;
+        }
+      }
+    }
+  }
+
+  const result = new Map();
+  for (const [pfx, entry] of rawMap.entries()) {
+    result.set(pfx, {
+      size: entry.size,
+      fileCount: entry.fileCount,
+      subfolderCount: entry.subfolders.size,
+      latestUploaded: entry.latestUploaded,
+      latestTs: entry.latestTs,
+    });
+  }
+  return result;
+}
+
+/**
+ * 获取全盘文件夹聚合统计缓存（降级模式返回 null，确保 0 额外请求与额度）
+ */
+export function getFolderStatsMap() {
+  if (!state.isVirtualTree || !Array.isArray(state.allObjects)) return null;
+  if (cachedFolderStatsVersion === virtualTreeVersion && cachedFolderStatsMap) {
+    return cachedFolderStatsMap;
+  }
+  cachedFolderStatsMap = computeFolderStatsMap(state.allObjects);
+  cachedFolderStatsVersion = virtualTreeVersion;
+  return cachedFolderStatsMap;
+}
+
+/**
+ * 获取单个文件夹的递归统计（降级模式返回 null）
+ * @param {string} folderPrefix
+ */
+export function getFolderStats(folderPrefix) {
+  const map = getFolderStatsMap();
+  if (!map) return null;
+  return map.get(folderPrefix) || {
+    size: 0,
+    fileCount: 0,
+    subfolderCount: 0,
+    latestUploaded: null,
+    latestTs: 0,
+  };
+}
 
 export function updateStorageUI(usedBytes) {
   if (usedBytes != null) {
@@ -316,6 +438,7 @@ export function clearDirCache({ clearProgress = false } = {}) {
   } catch (_) {}
   state.allObjects = null;
   state.isVirtualTree = false;
+  bumpVirtualTreeVersion();
   state.totalUsedBytes = 0;
   state.typeFilter = 'all';
   state.sidebarExpanded = new Set(['']);
@@ -392,6 +515,7 @@ export function optimisticRemoveItems(keys) {
 
   if (state.allObjects) {
     state.allObjects = state.allObjects.filter(o => !isRemoved(o.key));
+    bumpVirtualTreeVersion();
     saveVirtualTreeToStorage();
     const vData = extractVirtualDir(state.currentPrefix);
     if (vData) {
@@ -429,6 +553,7 @@ export function optimisticAddFolder(folderKey) {
         httpMetadata: { contentType: 'application/x-directory' },
         etag: null,
       });
+      bumpVirtualTreeVersion();
       saveVirtualTreeToStorage();
     }
   }
@@ -468,6 +593,7 @@ export function optimisticAddFile(key, size, mimeType, etag = null) {
   if (state.allObjects) {
     state.allObjects = state.allObjects.filter(o => o.key !== key);
     state.allObjects.push(newFile);
+    bumpVirtualTreeVersion();
     saveVirtualTreeToStorage();
   }
 
@@ -514,6 +640,7 @@ export function optimisticMoveItems(mappings) {
     }
   }
 
+  bumpVirtualTreeVersion();
   saveVirtualTreeToStorage();
   dirCache.clear();
   try { localStorage.removeItem(STORAGE_CACHE_KEY); } catch (_) {}
