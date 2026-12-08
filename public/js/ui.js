@@ -828,7 +828,7 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
     const isSelected = state.selectedKeys.has(file.key);
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
-    const showThumb = isThumbnailSupported(file.key);
+    const showThumb = isThumbnailSupported(file.key, file.size);
     const rawExt = getExt(file.key);
     const extLabel = rawExt && rawExt.length <= 5 ? rawExt.toUpperCase() : '';
     const mediaHtml = showThumb

@@ -302,7 +302,7 @@ async function handleGet(request, env, context) {
     if (cache && !rangeHeader && !forceDownload && object.size < MAX_EDGE_CACHE_BYTES && context && typeof context.waitUntil === 'function') {
       const [clientBody, cacheBody] = object.body.tee();
       const cacheHeaders = new Headers(headers);
-      cacheHeaders.set('Cache-Control', 'public, max-age=300');
+      cacheHeaders.set('Cache-Control', 'public, max-age=3600');
       const cacheResponse = new Response(cacheBody, { status: 200, headers: cacheHeaders });
       try {
         context.waitUntil(cache.put(cacheKey, cacheResponse));

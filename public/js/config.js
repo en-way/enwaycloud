@@ -21,6 +21,9 @@ export const STORAGE_USAGE_KEY = 'r2_drive_usage_v1';
 export const TOTAL_CAPACITY_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB 免费额度
 export const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;       // 文本在线预览上限 2 MB
 export const MAX_RICH_PREVIEW_BYTES = 30 * 1024 * 1024;      // DOCX/XLSX/ZIP 在线解析上限 30 MB
+export const MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024;          // 网格原图缩略图上限 5 MB（大图改示分色舞台）
+export const SMALL_PDF_DIRECT_BYTES = 3 * 1024 * 1024;       // <= 3 MB 小 PDF 走单次完整请求命中缓存
+export const PDF_RANGE_CHUNK_BYTES = 512 * 1024;             // > 3 MB 大 PDF Range 单片 512 KB（削减 87.5% 请求数）
 export const MAX_HEIC_CACHE_ITEMS = 15;                      // HEIC 解码 ObjectURL 缓存上限
 export const MAX_TEXT_CACHE_ITEMS = 10;                      // 文本预览 LRU 条数上限
 export const MAX_TEXT_CACHE_BYTES = 8 * 1024 * 1024;         // 文本预览 LRU 内存上限 8 MB
@@ -105,9 +108,11 @@ export function getFileCategory(key) {
   return 'other';
 }
 
-export function isThumbnailSupported(key) {
+export function isThumbnailSupported(key, size) {
   const ext = getExt(key);
-  return getFileType(key) === 'image' && !THUMB_EXCLUDED_EXTS.has(ext);
+  if (getFileType(key) !== 'image' || THUMB_EXCLUDED_EXTS.has(ext)) return false;
+  if (typeof size === 'number' && size > MAX_THUMBNAIL_BYTES) return false;
+  return true;
 }
 
 export function uid() {

@@ -78,7 +78,7 @@ export async function onRequestGet(context) {
       };
 
       const edgeResponse = jsonResponse(resData, 200, {
-        'Cache-Control': 'public, max-age=300',
+        'Cache-Control': 'public, max-age=3600',
       });
       if (cacheKey && context && typeof context.waitUntil === 'function') {
         try {
@@ -120,7 +120,7 @@ export async function onRequestGet(context) {
     };
 
     const edgeResponse = jsonResponse(resData, 200, {
-      'Cache-Control': 'public, max-age=300',
+      'Cache-Control': 'public, max-age=3600',
     });
     if (cacheKey && context && typeof context.waitUntil === 'function') {
       try {

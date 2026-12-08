@@ -7,6 +7,8 @@ import {
   API,
   MAX_TEXT_PREVIEW_BYTES,
   MAX_RICH_PREVIEW_BYTES,
+  SMALL_PDF_DIRECT_BYTES,
+  PDF_RANGE_CHUNK_BYTES,
   formatSize,
   formatDate,
   getFileName,
@@ -223,11 +225,14 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
       window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
     }
 
+    const useDirectFullFetch = typeof file.size === 'number' && file.size > 0 && file.size <= SMALL_PDF_DIRECT_BYTES;
     loadingTask = window.pdfjsLib.getDocument({
       url: mediaUrl,
       withCredentials: true,
-      disableAutoFetch: true,
+      disableRange: useDirectFullFetch,
+      disableAutoFetch: !useDirectFullFetch,
       disableStream: false,
+      rangeChunkSize: PDF_RANGE_CHUNK_BYTES,
       isEvalSupported: false,
     });
     pdfDoc = await loadingTask.promise;
@@ -482,6 +487,7 @@ function scheduleNextHeicPrefetch(gallery, currentIndex, sessionId, slideToken) 
   const nextExt = getExt(nextFile.key);
   if (nextExt !== 'heic' && nextExt !== 'heif') return;
   if (getHeicCache(nextFile.key)) return;
+  if (typeof navigator !== 'undefined' && navigator.connection?.saveData) return;
   if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) return;
 
   prefetchTimer = setTimeout(async () => {

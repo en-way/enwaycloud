@@ -263,6 +263,20 @@ A：在 `wrangler.toml` 中不设置 `DRIVE_PASSWORD`（注释掉或删除该行
 
 ---
 
+## 💡 省额度与 R2 孤儿分块自动回收建议
+
+本项目已内置多项零额外成本省额度机制（单桶全盘虚拟树 1 次 Class A、规范化 1 小时 Edge Cache + 写后精准清理、浏览器 7 天 `immutable` 缓存、静态资源与 vendor 零 Function 调用、小 PDF 直连缓存 / 大 PDF 512 KB Range 切片、网格大图 5 MB 缩略图护栏、批量原子免费删除）。
+
+为避免大文件分块上传途中直接关闭网页或断网导致**未合并孤儿分块长期占用 10 GB 免费 R2 存储额度**，强烈建议在 Cloudflare R2 控制台开启 1 天自动回收规则：
+
+1. 进入 **Cloudflare Dashboard → R2 → 选择你的存储桶 → Settings → Object lifecycle rules**
+2. 点击 **Add rule**，填写规则名（如 `abort-stale-multipart`）
+3. 勾选 **Abort incomplete multipart uploads**，设置 **After 1 day** 并保存
+
+> 开启后，任何因关页、断网或进程被杀残留的未完成分块都会在 24 小时后自动释放，不产生任何额外费用。
+
+---
+
 ## 📄 License
 
 MIT License — 自由使用，欢迎 Star ⭐
