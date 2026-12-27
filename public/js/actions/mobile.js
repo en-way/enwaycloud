@@ -1,0 +1,139 @@
+/**
+ * public/js/actions/mobile.js
+ * 手机端 FAB 快捷菜单与单项 Bottom Sheet 控制
+ */
+
+import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js';
+import { state, dom, syncBodyScrollLock } from '../state.js';
+import { getFolderStats } from '../cache.js';
+import { formatFolderMeta } from '../ui.js';
+
+let mobileHandlers = {
+  onOpenMkdir: () => {},
+  onItemAction: () => {},
+};
+
+export function registerMobileActionHandlers(handlers) {
+  mobileHandlers = { ...mobileHandlers, ...handlers };
+}
+
+// ─── 手机端 FAB 与快捷菜单 ─────────────────────────────────────────────────────
+export function isFabMenuOpen() {
+  return Boolean(dom.fabMenu && !dom.fabMenu.hidden);
+}
+
+export function openFabMenu() {
+  if (!dom.fabMenu || !dom.fabBackdrop) return;
+  dom.fabBackdrop.hidden = false;
+  dom.fabMenu.hidden = false;
+  requestAnimationFrame(() => {
+    dom.fabBackdrop.classList.add('is-open');
+    dom.fabMenu.classList.add('is-open');
+    syncBodyScrollLock();
+  });
+  dom.fabAdd?.classList.add('is-open');
+  dom.fabAdd?.setAttribute('aria-expanded', 'true');
+  syncBodyScrollLock();
+}
+
+export function closeFabMenu() {
+  if (!dom.fabMenu || !dom.fabBackdrop) return;
+  dom.fabBackdrop.classList.remove('is-open');
+  dom.fabMenu.classList.remove('is-open');
+  dom.fabAdd?.classList.remove('is-open');
+  dom.fabAdd?.setAttribute('aria-expanded', 'false');
+  syncBodyScrollLock();
+  setTimeout(() => {
+    if (!dom.fabMenu.classList.contains('is-open')) {
+      dom.fabMenu.hidden = true;
+      dom.fabBackdrop.hidden = true;
+    }
+  }, 200);
+}
+
+dom.fabAdd?.addEventListener('click', () => {
+  if (isFabMenuOpen()) closeFabMenu();
+  else openFabMenu();
+});
+dom.fabBackdrop?.addEventListener('click', closeFabMenu);
+dom.fabBtnUpload?.addEventListener('click', () => {
+  closeFabMenu();
+  dom.fileInput?.click();
+});
+dom.fabBtnMkdir?.addEventListener('click', () => {
+  closeFabMenu();
+  mobileHandlers.onOpenMkdir();
+});
+
+// ─── 手机端单项 Bottom Sheet ──────────────────────────────────────────────────
+export function isRowSheetOpen() {
+  return Boolean(dom.rowSheet && !dom.rowSheet.hidden);
+}
+
+export function openRowSheet(entry) {
+  if (!dom.rowSheet || !dom.rowSheetBackdrop || !entry) return;
+  state.activeSheetItem = entry;
+
+  const isFolder = entry.isFolder;
+  const type = isFolder ? 'folder' : getFileType(entry.key);
+  const name = isFolder ? getFileName(entry.key.slice(0, -1)) : getFileName(entry.key);
+
+  if (dom.rowSheetIcon) {
+    dom.rowSheetIcon.innerHTML = renderFileBadge(type, 'md');
+  }
+  if (dom.rowSheetName) {
+    dom.rowSheetName.textContent = name;
+  }
+  if (dom.rowSheetMeta) {
+    dom.rowSheetMeta.textContent = isFolder
+      ? formatFolderMeta(getFolderStats(entry.key)).listSubText
+      : `${formatSize(entry.file?.size)} · ${formatDate(entry.file?.uploaded)}`;
+  }
+  if (dom.sheetBtnDownload) {
+    dom.sheetBtnDownload.hidden = false;
+    const dlLabel = dom.sheetBtnDownload.querySelector('span');
+    if (dlLabel) {
+      dlLabel.textContent = isFolder ? '打包下载 (.zip)' : '下载';
+    }
+  }
+  const previewLabel = dom.sheetBtnPreview?.querySelector('span');
+  if (previewLabel) {
+    previewLabel.textContent = isFolder ? '打开文件夹' : '预览文件';
+  }
+
+  dom.rowSheetBackdrop.hidden = false;
+  dom.rowSheet.hidden = false;
+  requestAnimationFrame(() => {
+    dom.rowSheetBackdrop.classList.add('is-open');
+    dom.rowSheet.classList.add('is-open');
+    syncBodyScrollLock();
+  });
+  syncBodyScrollLock();
+}
+
+export function closeRowSheet() {
+  if (!dom.rowSheet || !dom.rowSheetBackdrop) return;
+  dom.rowSheetBackdrop.classList.remove('is-open');
+  dom.rowSheet.classList.remove('is-open');
+  state.activeSheetItem = null;
+  syncBodyScrollLock();
+  setTimeout(() => {
+    if (!dom.rowSheet.classList.contains('is-open')) {
+      dom.rowSheet.hidden = true;
+      dom.rowSheetBackdrop.hidden = true;
+    }
+  }, 240);
+}
+
+dom.rowSheetBackdrop?.addEventListener('click', closeRowSheet);
+dom.btnRowSheetCancel?.addEventListener('click', closeRowSheet);
+dom.rowSheet?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-sheet-action]');
+  if (!btn) return;
+  const action = btn.dataset.sheetAction;
+  const entry = state.activeSheetItem;
+  closeRowSheet();
+  if (entry) {
+    mobileHandlers.onItemAction(action, entry.key, entry);
+  }
+});
