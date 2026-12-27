@@ -160,6 +160,7 @@ export const dom = {
   rowSheetMeta:         $('row-sheet-meta'),
   sheetBtnPreview:      $('sheet-btn-preview'),
   sheetBtnDownload:     $('sheet-btn-download'),
+  sheetBtnShare:        $('sheet-btn-share'),
   sheetBtnRename:       $('sheet-btn-rename'),
   sheetBtnMove:         $('sheet-btn-move'),
   sheetBtnDelete:       $('sheet-btn-delete'),
@@ -180,6 +181,7 @@ export const dom = {
   previewMeta:        $('preview-meta'),
   previewBody:        $('preview-body'),
   btnPreviewDl:       $('btn-preview-download'),
+  btnPreviewShare:    $('btn-preview-share'),
   btnPreviewDel:      $('btn-preview-delete'),
   btnPreviewClose:    $('btn-preview-close'),
 
@@ -213,6 +215,23 @@ export const dom = {
   btnMoveCancel:      $('btn-move-cancel'),
   btnMoveConfirm:     $('btn-move-confirm'),
 
+  shareModal:         $('share-modal'),
+  shareFileIcon:      $('share-file-icon'),
+  shareFileName:      $('share-file-name'),
+  shareFileMeta:      $('share-file-meta'),
+  shareTtlGroup:      $('share-ttl-group'),
+  shareStatus:        $('share-status'),
+  shareError:         $('share-error'),
+  shareResults:       $('share-results'),
+  sharePageInput:     $('share-page-input'),
+  shareDownloadInput: $('share-download-input'),
+  btnCopyShareUrl:    $('btn-copy-share-url'),
+  btnCopyDownloadUrl: $('btn-copy-download-url'),
+  shareOpenLink:      $('share-open-link'),
+  shareExpiryText:    $('share-expiry-text'),
+  btnShareClose:      $('btn-share-close'),
+  btnShareDone:       $('btn-share-done'),
+
   toastContainer:     $('toast-container'),
 };
 
@@ -227,6 +246,7 @@ export function syncBodyScrollLock() {
   if (typeof document === 'undefined' || !document.body) return;
   const anyOverlayOpen =
     isModalVisible(dom.previewModal) ||
+    isModalVisible(dom.shareModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||
     isModalVisible(dom.renameModal) ||

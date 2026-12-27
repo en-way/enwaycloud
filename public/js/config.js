@@ -12,6 +12,7 @@ export const API = {
   auth:  '/api/auth',
   files: '/api/files',
   file:  '/api/file',
+  share: '/api/share',
 };
 
 export const DIR_CACHE_TTL = 60 * 60 * 1000; // 1 小时有效期

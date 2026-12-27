@@ -3,7 +3,7 @@
  */
 
 import { API, DIR_CACHE_TTL } from './js/config.js';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js';
+import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible, closeOverlayModal } from './js/state.js';
 import { apiFetch, showToast } from './js/api.js';
 import {
   dirCache,
@@ -31,12 +31,14 @@ import {
   setSearchQuery,
   clearSearchState,
 } from './js/ui.js';
-import { openPreview, closePreview } from './js/preview.js';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js';
 import './js/upload.js';
 import {
   closeMkdirModal,
   closeRenameModal,
   closeMoveModal,
+  openShareModal,
+  closeShareModal,
   runSingleItemAction,
   openRowSheet,
   closeRowSheet,
@@ -49,6 +51,7 @@ import {
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });
+registerPreviewShareHandler(file => openShareModal(file));
 registerUiItemHandlers({
   onOpenFolder: prefix => loadFiles(prefix),
   onOpenPreview: file => openPreview(file),
@@ -94,6 +97,20 @@ function hideLoader() {
   }
 }
 
+let loadSeq = 0;
+
+function closeAllOverlays() {
+  closeShareModal();
+  closePreview();
+  closeMkdirModal();
+  closeRenameModal();
+  closeMoveModal();
+  closeOverlayModal(dom.confirmModal);
+  closeDrawer();
+  closeFabMenu();
+  closeRowSheet();
+}
+
 function showLogin() {
   dom.loginModal.hidden = false;
   dom.app.hidden = true;
@@ -102,13 +119,17 @@ function showLogin() {
 
 window.addEventListener('auth:unauthorized', () => {
   if (!dom.app.hidden) {
+    loadSeq++;
     abortActiveZipDownload(false);
+    closeAllOverlays();
     clearDirCache({ clearProgress: true });
     state.currentPrefix = '';
     state.files = [];
     state.folders = [];
     state.selectedKeys.clear();
     state.typeFilter = 'all';
+    state.loading = false;
+    setLoading(false);
     clearSearchState();
     showLogin();
     showToast('会话已过期，请重新验证', 'warning');
@@ -172,10 +193,10 @@ dom.togglePassword.addEventListener('click', () => {
 });
 
 async function handleLogout() {
+  loadSeq++;
   abortActiveZipDownload(false);
-  closeDrawer();
-  closeFabMenu();
-  closeRowSheet();
+  closeAllOverlays();
+  window.dispatchEvent(new CustomEvent('auth:logout'));
   try {
     await apiFetch(API.auth, { method: 'DELETE' });
   } catch (_) {}
@@ -185,6 +206,8 @@ async function handleLogout() {
   state.folders = [];
   state.selectedKeys.clear();
   state.typeFilter = 'all';
+  state.loading = false;
+  setLoading(false);
   clearSearchState();
   showLogin();
 }
@@ -201,6 +224,8 @@ dom.drawerBackdrop?.addEventListener('click', closeDrawer);
 
 // ─── 文件数据加载 (全盘轻量虚拟树 + localStorage 持久化 + 请求合并) ───────────────
 export async function loadFiles(prefix = '', forceRefresh = false) {
+  const seq = ++loadSeq;
+  const isStale = () => seq !== loadSeq || state.currentPrefix !== prefix || dom.app.hidden;
   const prevPrefix = state.currentPrefix;
   state.loading = true;
   state.currentPrefix = prefix;
@@ -252,8 +277,16 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
     try {
       await inFlightRequests.get(inFlightKey);
     } catch (_) {}
-    state.loading = false;
-    setLoading(false);
+    if (!isStale()) {
+      const joinedCache = dirCache.get(prefix);
+      if (joinedCache) {
+        state.folders = joinedCache.folders || [];
+        state.files = joinedCache.files || [];
+        renderFileList();
+      }
+      state.loading = false;
+      setLoading(false);
+    }
     return;
   }
 
@@ -261,20 +294,39 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
     try {
       const res = await apiFetch(reqUrl);
       if (res.status === 401 || res.status === 503) {
-        clearDirCache({ clearProgress: true });
-        showLogin();
-        if (res.status === 503) {
-          dom.loginError.textContent = '服务端尚未完成访问密码配置，请联系管理员';
-          dom.loginError.hidden = false;
+        if (!dom.app.hidden || res.status === 503) {
+          loadSeq++;
+          abortActiveZipDownload(false);
+          closeAllOverlays();
+          clearDirCache({ clearProgress: true });
+          state.currentPrefix = '';
+          state.files = [];
+          state.folders = [];
+          state.selectedKeys.clear();
+          state.typeFilter = 'all';
+          clearSearchState();
+          showLogin();
+          if (res.status === 503) {
+            dom.loginError.textContent = '服务端尚未完成访问密码配置，请联系管理员';
+            dom.loginError.hidden = false;
+          }
         }
         return;
       }
+      if (isStale()) return;
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        showToast(data.error || '获取文件列表失败', 'error');
+        if (!isStale()) {
+          showToast(data.error || '获取文件列表失败', 'error');
+        }
         return;
       }
       const data = await res.json();
+      if (isStale()) return;
+
+      let nextFolders = [];
+      let nextFiles = [];
+      let isTruncatedDir = false;
 
       if (data.all) {
         const fetchedObjects = Array.isArray(data.objects) ? data.objects : [];
@@ -289,14 +341,19 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
 
           const dirUrl = `${API.files}?prefix=${encodeURIComponent(prefix)}${forceRefresh ? '&refresh=1' : ''}`;
           const dirRes = await apiFetch(dirUrl);
+          if (isStale()) return;
           if (!dirRes.ok) {
             const errData = await dirRes.json().catch(() => ({}));
-            showToast(errData.error || '获取根目录列表失败', 'error');
+            if (!isStale()) {
+              showToast(errData.error || '获取根目录列表失败', 'error');
+            }
             return;
           }
           const dirData = await dirRes.json();
-          state.folders = dirData.folders || [];
-          state.files = dirData.files || [];
+          if (isStale()) return;
+          nextFolders = dirData.folders || [];
+          nextFiles = dirData.files || [];
+          isTruncatedDir = Boolean(dirData.truncated);
         } else {
           state.allObjects = fetchedObjects;
           state.isVirtualTree = true;
@@ -304,8 +361,8 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
           saveVirtualTreeToStorage();
 
           const vData = extractVirtualDir(prefix);
-          state.folders = vData ? vData.folders : [];
-          state.files = vData ? vData.files : [];
+          nextFolders = vData ? vData.folders : [];
+          nextFiles = vData ? vData.files : [];
 
           const total = data.totalSize != null
             ? data.totalSize
@@ -313,24 +370,37 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
           updateStorageUI(total);
         }
       } else {
-        state.folders = data.folders || [];
-        state.files = data.files || [];
+        nextFolders = data.folders || [];
+        nextFiles = data.files || [];
+        isTruncatedDir = Boolean(data.truncated);
       }
 
-      dirCache.set(prefix, {
-        folders: state.folders,
-        files: state.files,
-        timestamp: Date.now(),
-      });
-      saveDirCacheToStorage();
+      if (isStale()) return;
+      state.folders = nextFolders;
+      state.files = nextFiles;
+
+      if (!isTruncatedDir) {
+        dirCache.set(prefix, {
+          folders: nextFolders,
+          files: nextFiles,
+          timestamp: Date.now(),
+        });
+        saveDirCacheToStorage();
+      } else {
+        showToast('当前目录项超过 1,000 个，降级模式仅显示前 1,000 项', 'warning', 4500);
+      }
 
       renderFileList();
     } catch (err) {
-      showToast('网络错误：' + err.message, 'error');
+      if (!isStale()) {
+        showToast('网络错误：' + err.message, 'error');
+      }
     } finally {
       inFlightRequests.delete(inFlightKey);
-      state.loading = false;
-      setLoading(false);
+      if (seq === loadSeq) {
+        state.loading = false;
+        setLoading(false);
+      }
     }
   })();
 
@@ -383,6 +453,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     // 严格按视觉层级从顶到底响应：二次确认弹窗始终最高优先，杜绝误关底层预览弹窗
     if (isModalVisible(dom.confirmModal)) { dom.btnConfirmCancel?.click(); return; }
+    if (isModalVisible(dom.shareModal))   { closeShareModal(); return; }
     if (isModalVisible(dom.renameModal))  { closeRenameModal(); return; }
     if (isModalVisible(dom.moveModal))    { closeMoveModal(); return; }
     if (isModalVisible(dom.mkdirModal))   { closeMkdirModal(); return; }
@@ -400,6 +471,7 @@ document.addEventListener('keydown', e => {
   }
   const anyModalOpen =
     isModalVisible(dom.previewModal) ||
+    isModalVisible(dom.shareModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||
     isModalVisible(dom.renameModal) ||

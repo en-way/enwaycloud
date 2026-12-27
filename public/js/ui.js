@@ -67,6 +67,7 @@ const SORT_LABELS = {
 const ROW_ACTION_ICONS = {
   preview: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
   download: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
+  share: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`,
   rename: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>`,
   move: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><polyline points="12 11 15 14 12 17"/><line x1="9" x2="15" y1="14" y2="14"/></svg>`,
   delete: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`,
@@ -817,6 +818,7 @@ function buildRowActionsHtml(isFolder) {
       <div class="row-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="preview" title="${isFolder ? '打开文件夹' : '预览'}">${ROW_ACTION_ICONS.preview}</button>
         <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
+        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
         <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>
@@ -936,6 +938,7 @@ function buildGridActionsHtml(isFolder) {
     <div class="grid-card-actions">
       <div class="grid-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
+        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
         <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>

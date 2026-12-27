@@ -96,6 +96,9 @@ export function openRowSheet(entry) {
       dlLabel.textContent = isFolder ? '打包下载 (.zip)' : '下载';
     }
   }
+  if (dom.sheetBtnShare) {
+    dom.sheetBtnShare.hidden = isFolder;
+  }
   const previewLabel = dom.sheetBtnPreview?.querySelector('span');
   if (previewLabel) {
     previewLabel.textContent = isFolder ? '打开文件夹' : '预览文件';

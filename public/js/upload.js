@@ -171,6 +171,23 @@ window.addEventListener?.('auth:unauthorized', () => {
   }
 });
 
+window.addEventListener?.('auth:logout', () => {
+  queuePausedForAuth = false;
+  for (const item of state.uploadQueue) {
+    if (item.status === 'uploading' || item.status === 'pending' || item.status === 'paused') {
+      item.status = 'canceled';
+      item.explicitCancel = false;
+      if (typeof item.abort === 'function') {
+        try { item.abort(); } catch (_) {}
+      }
+    }
+  }
+  state.uploadQueue.length = 0;
+  if (dom.uploadList) dom.uploadList.innerHTML = '';
+  if (dom.uploadPanel) dom.uploadPanel.hidden = true;
+  if (dom.uploadPanelBadge) dom.uploadPanelBadge.textContent = '0';
+});
+
 window.addEventListener?.('auth:authorized', () => {
   if (!queuePausedForAuth) return;
   queuePausedForAuth = false;
@@ -812,8 +829,14 @@ async function uploadMultipart(item, key) {
             flushProgress(false);
           });
           activeChunkLoaded.delete(partNumber);
+          if (item.status === 'canceled' || item.status === 'paused' || item.explicitCancel || abortController.signal.aborted) {
+            throw new Error('Upload aborted');
+          }
+          if (!data || typeof data.etag !== 'string' || !data.etag.trim()) {
+            throw new Error('分块上传响应缺少有效 ETag');
+          }
           uploadedBytes += chunkLen;
-          completedPartMap.set(partNumber, data.etag);
+          completedPartMap.set(partNumber, data.etag.trim());
           persistProgress();
           flushProgress(true);
           return;
