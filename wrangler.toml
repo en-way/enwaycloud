@@ -5,7 +5,7 @@ pages_build_output_dir = "public"
 [[r2_buckets]]
 binding = "R2_BUCKET"
 bucket_name = "enwaycloud"
-preview_bucket_name = "enwaycloud"
+preview_bucket_name = "enwaycloud-preview"
 
 [vars]
 # 注意：DRIVE_PASSWORD 建议在 Cloudflare 控制台的 Environment Variables 中配置（加密存储）

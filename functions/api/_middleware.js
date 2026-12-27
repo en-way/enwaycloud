@@ -35,13 +35,29 @@ function getCorsHeaders(request, env) {
   };
 }
 
-function applyFinalHeaders(response, corsHeaders) {
+function getRequestId(request) {
+  const cfRay = (request.headers.get('CF-Ray') || '').trim();
+  if (cfRay) return cfRay;
+  const reqId = (request.headers.get('X-Request-Id') || '').trim();
+  if (reqId) return reqId.slice(0, 64);
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return '';
+}
+
+function applyFinalHeaders(response, corsHeaders, requestId = '') {
   const hasCors = Boolean(corsHeaders && Object.keys(corsHeaders).length > 0);
   const overrides = {
     'X-Content-Type-Options': 'nosniff',
     'X-Frame-Options': 'DENY',
     'Referrer-Policy': 'no-referrer',
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Cross-Origin-Resource-Policy': hasCors ? 'cross-origin' : 'same-origin',
+    ...(requestId ? { 'X-Request-Id': requestId } : {}),
+    ...(!response.headers.get('Content-Security-Policy')
+      ? { 'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" }
+      : {}),
     ...(hasCors ? corsHeaders : {}),
   };
   return withHeaders(response, overrides);
@@ -50,6 +66,12 @@ function applyFinalHeaders(response, corsHeaders) {
 export async function onRequest(context) {
   const { request, env, next } = context;
   const corsHeaders = getCorsHeaders(request, env);
+  const requestId = getRequestId(request);
+  if (context.data && typeof context.data === 'object') {
+    context.data.requestId = requestId;
+  } else {
+    context.data = { requestId };
+  }
   const method = request.method.toUpperCase();
   const url = new URL(request.url);
 
@@ -60,6 +82,8 @@ export async function onRequest(context) {
       headers: {
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
+        'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+        ...(requestId ? { 'X-Request-Id': requestId } : {}),
         ...corsHeaders,
       },
     });
@@ -73,7 +97,8 @@ export async function onRequest(context) {
       if (origin !== url.origin && (!allowedOrigin || origin !== allowedOrigin)) {
         return applyFinalHeaders(
           jsonResponse({ error: 'Forbidden', message: '拒绝跨源修改请求' }, 403),
-          corsHeaders
+          corsHeaders,
+          requestId
         );
       }
     } else {
@@ -81,7 +106,8 @@ export async function onRequest(context) {
       if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
         return applyFinalHeaders(
           jsonResponse({ error: 'Forbidden', message: '拒绝跨站修改请求' }, 403),
-          corsHeaders
+          corsHeaders,
+          requestId
         );
       }
     }
@@ -91,18 +117,19 @@ export async function onRequest(context) {
   if (!env.DRIVE_PASSWORD) {
     if (env.ALLOW_PUBLIC_ACCESS === 'true') {
       const response = await next();
-      return applyFinalHeaders(response, corsHeaders);
+      return applyFinalHeaders(response, corsHeaders, requestId);
     }
     return applyFinalHeaders(
       jsonResponse({ error: 'Service Unavailable', message: '服务端尚未完成访问密码配置' }, 503),
-      corsHeaders
+      corsHeaders,
+      requestId
     );
   }
 
   // 2. 登录 (POST /api/auth) 与登出 (DELETE /api/auth) 端点直接交由 auth.js 处理
   if (url.pathname === '/api/auth' && (method === 'POST' || method === 'DELETE')) {
     const response = await next();
-    return applyFinalHeaders(response, corsHeaders);
+    return applyFinalHeaders(response, corsHeaders, requestId);
   }
 
   // 3. 校验 HttpOnly 会话 Cookie（Authorization: Bearer 默认关闭，仅当显式开启 ENABLE_BEARER_AUTH='true' 时允许）
@@ -126,11 +153,12 @@ export async function onRequest(context) {
   if (!isAuthenticated) {
     return applyFinalHeaders(
       jsonResponse({ error: 'Unauthorized', message: '未登录或会话已过期，请重新验证' }, 401),
-      corsHeaders
+      corsHeaders,
+      requestId
     );
   }
 
   // 4. 鉴权通过，放行下游 Handler 并统一附加安全响应头
   const response = await next();
-  return applyFinalHeaders(response, corsHeaders);
+  return applyFinalHeaders(response, corsHeaders, requestId);
 }
