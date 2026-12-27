@@ -169,8 +169,18 @@ dom.previewModal?.addEventListener('click', e => {
   if (e.target === dom.previewModal) closePreview();
 });
 
+let previewShareHandler = () => {};
+
+export function registerPreviewShareHandler(handler) {
+  previewShareHandler = typeof handler === 'function' ? handler : () => {};
+}
+
 dom.btnPreviewDl?.addEventListener('click', () => {
   if (state.previewItem) downloadFile(state.previewItem.key);
+});
+
+dom.btnPreviewShare?.addEventListener('click', () => {
+  if (state.previewItem) previewShareHandler(state.previewItem);
 });
 
 let isDeletingPreviewItem = false;

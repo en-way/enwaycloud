@@ -38,6 +38,10 @@ import {
   openRowSheet,
   closeRowSheet,
 } from './actions/mobile.js';
+import {
+  openShareModal,
+  closeShareModal,
+} from './actions/share.js';
 
 export {
   deduplicateSelectedKeys,
@@ -50,6 +54,8 @@ export {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
+  openShareModal,
+  closeShareModal,
 };
 
 let actionNavHandlers = {
@@ -639,6 +645,11 @@ export async function runSingleItemAction(action, key, providedEntry = null) {
         downloadSelectionAsZip([entry.key]);
       } else {
         downloadFile(entry.key);
+      }
+      break;
+    case 'share':
+      if (!entry.isFolder && entry.file) {
+        openShareModal(entry.file);
       }
       break;
     case 'rename':

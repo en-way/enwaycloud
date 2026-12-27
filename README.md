@@ -145,6 +145,14 @@ node --test tests/*.test.mjs
 | `POST` | `?action=batchDelete` | Body: `{ keys: string[], expandFolders?: boolean }`，原子批量删除（最多 `1000` 项，超限返回 `400`/`413`） |
 | `POST` | `?action=move` | Body: `{ items: [{ from, to, expandFolder? }], overwrite?: boolean }`，移动/重命名（最多 `500` 项；默认 `onlyIf` 防并发覆盖，拒绝交叉互换覆盖） |
 
+### 分享下载链接 `/api/share` 与 `/s/<token>`
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。绑定当前文件 ETag，返回免数据库 HMAC-SHA256 分享页与下载直链 |
+| `GET` | `/s/<token>` | 公开访问：轻量毛玻璃落地页（展示文件名、大小、本地过期时间、下载与安全预览入口） |
+| `GET` / `HEAD` | `/s/<token>?dl=1[&inline=1]` | 公开只读直链下载（支持 `Range` `206` 断点续传）；危险 MIME 始终强制 `attachment` + 沙箱 CSP；原文件被覆盖（ETag 变更）或过期返回 `410` |
+
 ---
 
 ## ❓ 常见问题

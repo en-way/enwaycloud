@@ -31,12 +31,14 @@ import {
   setSearchQuery,
   clearSearchState,
 } from './js/ui.js';
-import { openPreview, closePreview } from './js/preview.js';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js';
 import './js/upload.js';
 import {
   closeMkdirModal,
   closeRenameModal,
   closeMoveModal,
+  openShareModal,
+  closeShareModal,
   runSingleItemAction,
   openRowSheet,
   closeRowSheet,
@@ -49,6 +51,7 @@ import {
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });
+registerPreviewShareHandler(file => openShareModal(file));
 registerUiItemHandlers({
   onOpenFolder: prefix => loadFiles(prefix),
   onOpenPreview: file => openPreview(file),
@@ -383,6 +386,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     // 严格按视觉层级从顶到底响应：二次确认弹窗始终最高优先，杜绝误关底层预览弹窗
     if (isModalVisible(dom.confirmModal)) { dom.btnConfirmCancel?.click(); return; }
+    if (isModalVisible(dom.shareModal))   { closeShareModal(); return; }
     if (isModalVisible(dom.renameModal))  { closeRenameModal(); return; }
     if (isModalVisible(dom.moveModal))    { closeMoveModal(); return; }
     if (isModalVisible(dom.mkdirModal))   { closeMkdirModal(); return; }
@@ -400,6 +404,7 @@ document.addEventListener('keydown', e => {
   }
   const anyModalOpen =
     isModalVisible(dom.previewModal) ||
+    isModalVisible(dom.shareModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||
     isModalVisible(dom.renameModal) ||
