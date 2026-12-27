@@ -17,6 +17,7 @@ import {
   escapeHtml,
   renderSvgIcon,
   renderFileBadge,
+  VENDOR_URLS,
 } from './config.js';
 import { state, dom, openOverlayModal, closeOverlayModal, isModalVisible } from './state.js';
 import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js';
@@ -50,7 +51,7 @@ export function loadScript(src) {
   return promise;
 }
 
-const HEIC_TO_SRC = '/vendor/heic-to.min.js';
+const HEIC_TO_SRC = VENDOR_URLS.heicTo;
 export function loadHeicToModule() {
   if (scriptPromiseCache.has(HEIC_TO_SRC)) return scriptPromiseCache.get(HEIC_TO_SRC);
   const promise = import(HEIC_TO_SRC).catch(err => {
@@ -61,52 +62,146 @@ export function loadHeicToModule() {
   return promise;
 }
 
-const XLSX_VENDOR_SRC = '/vendor/xlsx.full.min.js?v=0.20.3';
+const XLSX_VENDOR_SRC = VENDOR_URLS.xlsx;
 const MAX_ZIP_DISPLAY_ENTRIES = 500;
 const MAX_ZIP_EXTRACT_BYTES = 100 * 1024 * 1024; // 单文件本地解压上限 100 MB，防 ZIP 炸弹导致 OOM
+const MAX_DOCX_XML_FILES = 200;
+const MAX_DOCX_SINGLE_XML_BYTES = 8 * 1024 * 1024;  // 单个 XML 解压上限 8 MB
+const MAX_DOCX_TOTAL_XML_BYTES = 32 * 1024 * 1024;  // DOCX 全部 XML 解压总上限 32 MB
 
 const DOCX_SAFE_URL_RE = /^(?:https?:|mailto:|blob:|#|data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,)/i;
-const DOCX_DANGEROUS_SELECTOR = 'script, iframe, object, embed, meta, base, form, link, applet, frame, frameset';
+const DOCX_DANGEROUS_SELECTOR = 'script, iframe, object, embed, meta, base, form, link, applet, frame, frameset, svg, math, foreignObject, animate, set';
+
+/**
+ * 基于 JSZip internalStream 逐块统计真实解压字节数，不信任可伪造的中央目录 uncompressedSize
+ * @param {any} zipEntry
+ * @param {number} maxBytes
+ * @returns {Promise<Uint8Array>}
+ */
+export function readZipEntryWithLimit(zipEntry, maxBytes, signal) {
+  return new Promise((resolve, reject) => {
+    if (!zipEntry || typeof zipEntry.internalStream !== 'function') {
+      reject(new Error('当前压缩库不支持流式解压校验'));
+      return;
+    }
+    if (signal?.aborted) {
+      const abortErr = new Error('操作已取消');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
+      return;
+    }
+    const stream = zipEntry.internalStream('uint8array');
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+
+    const cleanupSignal = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const fail = err => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+      try { stream.pause?.(); } catch (_) {}
+      reject(err);
+    };
+
+    const onAbort = () => {
+      const abortErr = new Error('操作已取消');
+      abortErr.name = 'AbortError';
+      fail(abortErr);
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+
+    stream.on('data', chunk => {
+      if (settled) return;
+      const bytes = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+      total += bytes.byteLength;
+      if (total > maxBytes) {
+        fail(new Error(`解压后体积超过安全上限（${formatSize(maxBytes)}），已中止以防内存溢出`));
+        return;
+      }
+      chunks.push(bytes);
+    });
+    stream.on('error', err => fail(err || new Error('解压数据流异常')));
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      cleanupSignal();
+      const merged = new Uint8Array(total);
+      let offset = 0;
+      for (const c of chunks) {
+        merged.set(c, offset);
+        offset += c.byteLength;
+      }
+      resolve(merged);
+    });
+    stream.resume();
+  });
+}
+
+const xmlDecoder = new TextDecoder('utf-8');
+const DOCX_XML_ENTRY_RE = /^(?:word\/.*(?:\.xml|\.rels)|\[Content_Types\]\.xml|_rels\/\.rels)$/i;
+const DOCX_CSS_URL_TOKEN_RE = /url\(\s*(?:'([^']*)'|"([^"]*)"|([^'")\s]+))\s*\)/gi;
 
 /**
  * 渲染前使用已加载的 JSZip 预清洗 word/*.xml 中异常非十六进制 w:sym/@char，
- * 杜绝 docx-preview 在 innerHTML 拼接瞬间触发未净化的同源图片预解析请求
+ * 并基于真实流式解压字节数防御 DOCX ZIP 炸弹（含 .rels 与 [Content_Types].xml）；异常时 Fail-Closed 抛错降级为下载。
  * @param {Blob} blob
+ * @param {AbortSignal} [signal]
  * @returns {Promise<Blob>}
  */
-async function sanitizeDocxZipBlob(blob) {
-  if (!window.JSZip) return blob;
-  try {
-    const zip = await window.JSZip.loadAsync(blob);
-    let modified = false;
-    const xmlFiles = [];
-    zip.forEach((relPath, entry) => {
-      if (!entry.dir && /^word\/.*\.xml$/i.test(relPath)) {
-        xmlFiles.push({ relPath, entry });
-      }
-    });
-    for (const { relPath, entry } of xmlFiles) {
-      const xml = await entry.async('string');
-      if (!xml.includes(':sym') && !xml.includes('<sym')) continue;
-      const cleaned = xml.replace(
-        /(<(?:\w+:)?sym\b[^>]*?\b(?:\w+:)?char\s*=\s*["'])([^"']*)(["'])/gi,
-        (match, pre, val, quote) => {
-          const trimmed = val.trim();
-          if (/^[0-9a-fA-F]{1,6}$/.test(trimmed)) return match;
-          modified = true;
-          const hexPrefix = trimmed.match(/^[0-9a-fA-F]{1,6}/);
-          return `${pre}${hexPrefix ? hexPrefix[0] : '20'}${quote}`;
-        }
-      );
-      if (cleaned !== xml) {
-        zip.file(relPath, cleaned);
-      }
-    }
-    if (!modified) return blob;
-    return await zip.generateAsync({ type: 'blob' });
-  } catch (_) {
-    return blob;
+async function sanitizeDocxZipBlob(blob, signal) {
+  if (!window.JSZip) {
+    throw new Error('缺少本地 JSZip 组件，无法安全校验 Word 文档');
   }
+  const zip = await window.JSZip.loadAsync(blob);
+  let modified = false;
+  let totalXmlBytes = 0;
+  const xmlFiles = [];
+  zip.forEach((relPath, entry) => {
+    if (!entry.dir && DOCX_XML_ENTRY_RE.test(relPath)) {
+      xmlFiles.push({ relPath, entry });
+    }
+  });
+  if (xmlFiles.length > MAX_DOCX_XML_FILES) {
+    throw new Error('Word 文档内部 XML 文件过多，已中止在线预览');
+  }
+  for (const { relPath, entry } of xmlFiles) {
+    const remaining = MAX_DOCX_TOTAL_XML_BYTES - totalXmlBytes;
+    if (remaining <= 0) {
+      throw new Error('Word 文档解压后体积超出安全上限，建议下载查看');
+    }
+    const rawBytes = await readZipEntryWithLimit(entry, Math.min(MAX_DOCX_SINGLE_XML_BYTES, remaining), signal);
+    totalXmlBytes += rawBytes.byteLength;
+    if (!/\.xml$/i.test(relPath) || !relPath.toLowerCase().startsWith('word/')) continue;
+    const xml = xmlDecoder.decode(rawBytes);
+    if (!xml.includes(':sym') && !xml.includes('<sym')) continue;
+    const cleaned = xml.replace(
+      /(<(?:\w+:)?sym\b[^>]*?\b(?:\w+:)?char\s*=\s*["'])([^"']*)(["'])/gi,
+      (match, pre, val, quote) => {
+        const trimmed = val.trim();
+        if (/^[0-9a-fA-F]{1,6}$/.test(trimmed)) return match;
+        modified = true;
+        const hexPrefix = trimmed.match(/^[0-9a-fA-F]{1,6}/);
+        return `${pre}${hexPrefix ? hexPrefix[0] : '20'}${quote}`;
+      }
+    );
+    if (cleaned !== xml) {
+      zip.file(relPath, cleaned);
+    }
+  }
+  if (!modified) return blob;
+  return await zip.generateAsync({ type: 'blob' });
+}
+
+function isSafeDocxCssUrl(rawUrl) {
+  const compact = String(rawUrl || '').replace(/[\u0000-\u0020]+/g, '');
+  if (!compact) return false;
+  return /^(?:blob:|data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,)/i.test(compact);
 }
 
 /**
@@ -128,7 +223,10 @@ export function sanitizeDocxContainer(root) {
     }
     const cleanedCss = cssText
       .replace(/@import[^;]*;?/gi, '')
-      .replace(/url\(\s*(['"]?)\s*https?:[^)]+\)/gi, 'none');
+      .replace(DOCX_CSS_URL_TOKEN_RE, (match, sq, dq, uq) => {
+        const val = sq ?? dq ?? uq ?? '';
+        return isSafeDocxCssUrl(val) ? match : 'none';
+      });
     if (cleanedCss !== cssText) {
       styleEl.textContent = cleanedCss;
     }
@@ -207,22 +305,25 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
 
   let loadingTask = null;
   let pdfDoc = null;
+  let activeRenderTask = null;
   let keydownHandler = null;
   let cleanupTouch = null;
 
   currentPreviewCleanup = () => {
     if (keydownHandler) window.removeEventListener('keydown', keydownHandler);
     if (cleanupTouch) cleanupTouch();
+    try { activeRenderTask?.cancel?.(); } catch (_) {}
+    activeRenderTask = null;
     try { loadingTask?.destroy?.(); } catch (_) {}
     try { pdfDoc?.destroy?.(); } catch (_) {}
   };
 
   try {
-    await loadScript('/vendor/pdfjs/pdf.min.js');
+    await loadScript(VENDOR_URLS.pdfjs);
     if (!isPreviewSessionActive(sessionId)) return;
 
     if (window.pdfjsLib) {
-      window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.js';
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = VENDOR_URLS.pdfWorker;
     }
 
     const useDirectFullFetch = typeof file.size === 'number' && file.size > 0 && file.size <= SMALL_PDF_DIRECT_BYTES;
@@ -293,6 +394,8 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
     } catch (_) {}
     if (!isPreviewSessionActive(sessionId)) return;
 
+    const MAX_PDF_CANVAS_PIXELS = 16_000_000;
+
     async function renderPage(num) {
       if (!isPreviewSessionActive(sessionId)) return;
       isRendering = true;
@@ -300,8 +403,12 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
         const page = await pdfDoc.getPage(num);
         if (!isPreviewSessionActive(sessionId)) return;
 
-        const dpr = window.devicePixelRatio || 1;
+        const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = page.getViewport({ scale: currentScale });
+        const rawPixels = Math.max(1, viewport.width * viewport.height * baseDpr * baseDpr);
+        const dpr = rawPixels > MAX_PDF_CANVAS_PIXELS
+          ? Math.max(1, baseDpr * Math.sqrt(MAX_PDF_CANVAS_PIXELS / rawPixels))
+          : baseDpr;
 
         canvas.width = Math.floor(viewport.width * dpr);
         canvas.height = Math.floor(viewport.height * dpr);
@@ -314,7 +421,9 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
           viewport,
         };
 
-        await page.render(renderContext).promise;
+        activeRenderTask = page.render(renderContext);
+        await activeRenderTask.promise;
+        activeRenderTask = null;
         if (!isPreviewSessionActive(sessionId)) return;
 
         indicator.textContent = `${num} / ${totalPages}`;
@@ -322,6 +431,8 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
         btnNext.disabled = num >= totalPages;
         setPdfProgress(file.key, num);
       } catch (renderErr) {
+        activeRenderTask = null;
+        if (renderErr?.name === 'RenderingCancelledException') return;
         if (isPreviewSessionActive(sessionId)) {
           console.error('PDF page render error:', renderErr);
         }
@@ -338,6 +449,7 @@ async function renderPdfPreview(file, mediaUrl, sessionId) {
     function queueRenderPage(num) {
       if (isRendering) {
         pendingPageNum = num;
+        try { activeRenderTask?.cancel?.(); } catch (_) {}
       } else {
         renderPage(num);
       }
@@ -486,14 +598,15 @@ function scheduleNextHeicPrefetch(gallery, currentIndex, sessionId, slideToken) 
   const nextFile = gallery[currentIndex + 1];
   const nextExt = getExt(nextFile.key);
   if (nextExt !== 'heic' && nextExt !== 'heif') return;
-  if (getHeicCache(nextFile.key)) return;
+  const nextVer = nextFile.etag || nextFile.uploaded || '';
+  if (getHeicCache(nextFile.key, nextVer)) return;
   if (typeof navigator !== 'undefined' && navigator.connection?.saveData) return;
   if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) return;
 
   prefetchTimer = setTimeout(async () => {
     prefetchTimer = null;
     if (!isPreviewSessionActive(sessionId) || slideToken !== gallerySlideToken) return;
-    if (getHeicCache(nextFile.key)) return;
+    if (getHeicCache(nextFile.key, nextVer)) return;
 
     const ac = new AbortController();
     prefetchAbort = ac;
@@ -512,7 +625,7 @@ function scheduleNextHeicPrefetch(gallery, currentIndex, sessionId, slideToken) 
 
       const resultBlob = Array.isArray(outBlob) ? outBlob[0] : outBlob;
       if (resultBlob) {
-        setHeicCache(nextFile.key, URL.createObjectURL(resultBlob));
+        setHeicCache(nextFile.key, URL.createObjectURL(resultBlob), nextVer);
       }
     } catch (_) {
       // 后台预解码静默失败，不影响当前主视图
@@ -741,7 +854,8 @@ async function renderImageGallery(file, mediaUrl, sessionId, signal) {
     return;
   }
 
-  const cachedUrl = getHeicCache(file.key);
+  const fileVer = file.etag || file.uploaded || '';
+  const cachedUrl = getHeicCache(file.key, fileVer);
   if (cachedUrl) {
     mountImageElement(cachedUrl);
     return;
@@ -773,7 +887,7 @@ async function renderImageGallery(file, mediaUrl, sessionId, signal) {
 
     const resultBlob = Array.isArray(conversionResult) ? conversionResult[0] : conversionResult;
     const objectUrl = URL.createObjectURL(resultBlob);
-    setHeicCache(file.key, objectUrl);
+    setHeicCache(file.key, objectUrl, fileVer);
     mountImageElement(objectUrl);
   } catch (err) {
     if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId) || mySlideToken !== gallerySlideToken) return;
@@ -818,7 +932,7 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
 
   try {
     const [, res] = await Promise.all([
-      loadScript('/vendor/jszip.min.js'),
+      loadScript(VENDOR_URLS.jszip),
       apiFetch(mediaUrl, { signal }),
     ]);
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -826,7 +940,7 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
 
     if (stageTip) stageTip.textContent = '正在排版渲染 Word 文档...';
     const [, blob] = await Promise.all([
-      loadScript('/vendor/docx-preview.min.js'),
+      loadScript(VENDOR_URLS.docxPreview),
       res.blob(),
     ]);
     if (!isPreviewSessionActive(sessionId)) return;
@@ -861,16 +975,23 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
     shadowRoot.appendChild(shadowStyleBox);
     shadowRoot.appendChild(shadowBodyBox);
 
-    const safeBlob = await sanitizeDocxZipBlob(blob);
+    const safeBlob = await sanitizeDocxZipBlob(blob, signal);
     if (!isPreviewSessionActive(sessionId)) return;
 
-    await window.docx.renderAsync(safeBlob, shadowBodyBox, shadowStyleBox, {
-      className: 'docx',
-      inWrapper: true,
-      ignoreWidth: false,
-      ignoreHeight: false,
-      breakPages: true,
-    });
+    try {
+      await window.docx.renderAsync(safeBlob, shadowBodyBox, shadowStyleBox, {
+        className: 'docx',
+        inWrapper: true,
+        ignoreWidth: false,
+        ignoreHeight: false,
+        breakPages: true,
+      });
+    } catch (renderErr) {
+      sanitizeDocxContainer(shadowRoot).forEach(u => {
+        try { URL.revokeObjectURL(u); } catch (_) {}
+      });
+      throw renderErr;
+    }
     if (!isPreviewSessionActive(sessionId)) {
       sanitizeDocxContainer(shadowRoot).forEach(u => {
         try { URL.revokeObjectURL(u); } catch (_) {}
@@ -993,7 +1114,8 @@ async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
   };
 
   try {
-    let buffer = getXlsxCache(file.key);
+    const fileVer = file.etag || file.uploaded || '';
+    let buffer = getXlsxCache(file.key, fileVer);
     if (!buffer) {
       const [, res] = await Promise.all([
         loadScript(XLSX_VENDOR_SRC),
@@ -1003,7 +1125,7 @@ async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
       if (!isPreviewSessionActive(sessionId)) return;
       if (stageTip) stageTip.textContent = '正在解析工作簿...';
       buffer = await res.arrayBuffer();
-      setXlsxCache(file.key, buffer);
+      setXlsxCache(file.key, buffer, fileVer);
     } else {
       await loadScript(XLSX_VENDOR_SRC);
     }
@@ -1144,7 +1266,7 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
 
   try {
     const [, res] = await Promise.all([
-      loadScript('/vendor/jszip.min.js'),
+      loadScript(VENDOR_URLS.jszip),
       apiFetch(mediaUrl, { signal }),
     ]);
     if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -1241,7 +1363,8 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
       const prevText = btn.textContent;
       btn.textContent = '提取中';
       try {
-        const entryBlob = await entry.zipEntry.async('blob');
+        const entryBytes = await readZipEntryWithLimit(entry.zipEntry, MAX_ZIP_EXTRACT_BYTES, signal);
+        const entryBlob = new Blob([entryBytes]);
         const objUrl = URL.createObjectURL(entryBlob);
         const a = document.createElement('a');
         a.href = objUrl;
@@ -1252,8 +1375,9 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
         document.body.removeChild(a);
         setTimeout(() => {
           try { URL.revokeObjectURL(objUrl); } catch (_) {}
-        }, 1000);
+        }, 60000);
       } catch (extractErr) {
+        if (extractErr?.name === 'AbortError' || signal?.aborted) return;
         showToast('提取失败：' + (extractErr?.message || '未知错误'), 'error');
       } finally {
         btn.disabled = false;
@@ -1402,7 +1526,8 @@ export async function openPreview(file) {
     wrap.appendChild(audio);
     dom.previewBody.appendChild(wrap);
   } else if (type === 'text' || type === 'code') {
-    const cachedText = getTextCache(file.key);
+    const fileVer = file.etag || file.uploaded || '';
+    const cachedText = getTextCache(file.key, fileVer);
     if (file.size > MAX_TEXT_PREVIEW_BYTES) {
       renderPreviewFallback(
         file,
@@ -1418,7 +1543,7 @@ export async function openPreview(file) {
         const res = await apiFetch(mediaUrl, { signal: abortController.signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
-        setTextCache(file.key, text);
+        setTextCache(file.key, text, fileVer);
         if (!isPreviewSessionActive(sessionId)) return;
         renderTextPreview(text);
       } catch (err) {
@@ -1442,7 +1567,16 @@ export async function openPreview(file) {
   } else if (type === 'excel') {
     await renderExcelPreview(file, mediaUrl, sessionId, abortController.signal);
   } else if (type === 'zip') {
-    await renderZipPreview(file, mediaUrl, sessionId, abortController.signal);
+    if (ext === 'zip') {
+      await renderZipPreview(file, mediaUrl, sessionId, abortController.signal);
+    } else {
+      renderPreviewFallback(
+        file,
+        'zip',
+        `暂不支持在线预览 .${ext} 压缩包`,
+        '目前仅支持在线浏览 .zip 格式压缩包内容，其他归档格式请下载后在本地解压查看。'
+      );
+    }
   } else {
     renderPreviewFallback(file, type, '此文件暂不支持在线直接预览', name);
   }

@@ -28,6 +28,64 @@ export function sanitizeKey(key) {
 }
 
 /**
+ * 严格校验并规范化 R2 对象 Key（拒绝控制字符、. / .. 路径段与超长 Key）
+ * @param {unknown} rawKey
+ * @param {{ allowDir?: boolean, requireDir?: boolean, allowEmpty?: boolean, maxBytes?: number }} [options]
+ * @returns {{ ok: true, key: string } | { ok: false, error: string }}
+ */
+export function validateAndNormalizeKey(rawKey, options = {}) {
+  const {
+    allowDir = true,
+    requireDir = false,
+    allowEmpty = false,
+    maxBytes = 1024,
+  } = options;
+
+  if (rawKey === null || rawKey === undefined || rawKey === '') {
+    return allowEmpty ? { ok: true, key: '' } : { ok: false, error: '缺少有效的 key 参数' };
+  }
+  if (typeof rawKey !== 'string') {
+    return { ok: false, error: 'key 参数类型非法' };
+  }
+  if (/[\x00-\x1f\x7f]/.test(rawKey)) {
+    return { ok: false, error: '路径包含非法控制字符' };
+  }
+
+  const trimmed = rawKey.replace(/\\/g, '/').trim();
+  if (!trimmed) {
+    return allowEmpty ? { ok: true, key: '' } : { ok: false, error: '缺少有效的 key 参数' };
+  }
+
+  const trailingSlash = trimmed.endsWith('/');
+  const rawSegments = trimmed.split('/');
+  const parts = [];
+  for (const seg of rawSegments) {
+    if (!seg) continue;
+    if (seg === '.' || seg === '..') {
+      return { ok: false, error: '路径不允许包含 . 或 .. 跳转段' };
+    }
+    parts.push(seg);
+  }
+
+  if (parts.length === 0) {
+    return allowEmpty ? { ok: true, key: '' } : { ok: false, error: '缺少有效的 key 参数' };
+  }
+
+  let normalized = parts.join('/') + (trailingSlash ? '/' : '');
+  if (requireDir && !normalized.endsWith('/')) {
+    normalized += '/';
+  }
+  if (!allowDir && normalized.endsWith('/')) {
+    return { ok: false, error: '文件路径不能以 / 结尾' };
+  }
+  if (!isValidKeyByteLength(normalized, maxBytes)) {
+    return { ok: false, error: `路径长度超过 ${maxBytes} 字节上限` };
+  }
+
+  return { ok: true, key: normalized };
+}
+
+/**
  * 校验对象 Key 的 UTF-8 字节长度（Cloudflare R2 上限 1024 字节）
  * @param {string} key
  * @param {number} maxBytes
@@ -36,6 +94,23 @@ export function sanitizeKey(key) {
 export function isValidKeyByteLength(key, maxBytes = 1024) {
   if (!key || typeof key !== 'string') return false;
   return encoder.encode(key).byteLength <= maxBytes;
+}
+
+/**
+ * 输出单行结构化 JSON 日志，便于在 Cloudflare Logs / Analytics 中检索
+ * @param {'log'|'warn'|'error'} level
+ * @param {string} event
+ * @param {Record<string, unknown>} [fields]
+ */
+export function logStructured(level, event, fields = {}) {
+  const payload = {
+    ts: new Date().toISOString(),
+    level,
+    event,
+    ...fields,
+  };
+  const fn = level === 'error' ? console.error : (level === 'warn' ? console.warn : console.log);
+  fn(JSON.stringify(payload));
 }
 
 /**

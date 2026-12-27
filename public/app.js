@@ -269,19 +269,41 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       const data = await res.json();
 
       if (data.all) {
-        state.allObjects = data.objects || [];
-        state.isVirtualTree = !data.truncated;
-        bumpVirtualTreeVersion();
-        saveVirtualTreeToStorage();
+        const fetchedObjects = Array.isArray(data.objects) ? data.objects : [];
+        if (data.truncated) {
+          // 降级模式（桶对象 > 1000）：不保留半截 allObjects，也不缓存残缺根目录，改为拉取完整单层目录
+          state.allObjects = null;
+          state.isVirtualTree = false;
+          bumpVirtualTreeVersion();
+          saveVirtualTreeToStorage();
+          dirCache.delete(prefix);
+          saveDirCacheToStorage();
 
-        const vData = extractVirtualDir(prefix);
-        state.folders = vData ? vData.folders : [];
-        state.files = vData ? vData.files : [];
+          const dirUrl = `${API.files}?prefix=${encodeURIComponent(prefix)}${forceRefresh ? '&refresh=1' : ''}`;
+          const dirRes = await apiFetch(dirUrl);
+          if (!dirRes.ok) {
+            const errData = await dirRes.json().catch(() => ({}));
+            showToast(errData.error || '获取根目录列表失败', 'error');
+            return;
+          }
+          const dirData = await dirRes.json();
+          state.folders = dirData.folders || [];
+          state.files = dirData.files || [];
+        } else {
+          state.allObjects = fetchedObjects;
+          state.isVirtualTree = true;
+          bumpVirtualTreeVersion();
+          saveVirtualTreeToStorage();
 
-        const total = data.totalSize != null
-          ? data.totalSize
-          : state.allObjects.reduce((acc, o) => acc + (o.size || 0), 0);
-        updateStorageUI(total);
+          const vData = extractVirtualDir(prefix);
+          state.folders = vData ? vData.folders : [];
+          state.files = vData ? vData.files : [];
+
+          const total = data.totalSize != null
+            ? data.totalSize
+            : fetchedObjects.reduce((acc, o) => acc + (o.size || 0), 0);
+          updateStorageUI(total);
+        }
       } else {
         state.folders = data.folders || [];
         state.files = data.files || [];

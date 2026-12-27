@@ -21,11 +21,46 @@ const AUTH_WINDOW_SECONDS = 300; // 5 分钟滑动锁定窗口
 const MAX_AUTH_BODY_BYTES = 4096; // 登录 JSON 请求体硬上限 4 KB，防未鉴权内存/CPU DoS
 const rlEncoder = new TextEncoder();
 
+/**
+ * 将 IPv6 归一化为 /64 前缀，防止攻击者轮换接口标识绕过限流
+ * @param {string} rawIp
+ * @returns {string}
+ */
+export function normalizeIpForRateLimit(rawIp) {
+  let ip = String(rawIp || '').trim().toLowerCase();
+  if (!ip) return 'unknown';
+  // 剥离可能存在的 IPv6 zone ID（如 fe80::1%eth0）
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
+  // IPv4 或带端口 IPv4（如 1.2.3.4:8080）
+  if (!ip.includes(':')) return ip;
+  const ipv4PortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
+  if (ipv4PortMatch) return ipv4PortMatch[1];
+  // IPv4-mapped IPv6 (e.g. ::ffff:1.2.3.4)
+  if (ip.startsWith('::ffff:') && ip.slice(7).includes('.')) {
+    return ip.slice(7);
+  }
+  const doubleColonParts = ip.split('::');
+  if (doubleColonParts.length > 2) return ip;
+  const hasDoubleColon = doubleColonParts.length === 2;
+  const [headPart = '', tailPart = ''] = doubleColonParts;
+  const head = headPart ? headPart.split(':').filter(Boolean) : [];
+  const tail = hasDoubleColon ? (tailPart ? tailPart.split(':').filter(Boolean) : []) : [];
+  const missing = hasDoubleColon ? 8 - head.length - tail.length : 0;
+  if (missing < 0) return ip;
+  const full = hasDoubleColon
+    ? [...head, ...Array(missing).fill('0'), ...tail]
+    : head;
+  if (full.length !== 8) return ip;
+  const prefix = full.slice(0, 4).map(h => h.padStart(4, '0')).join(':');
+  return `${prefix}::/64`;
+}
+
 function getClientIp(request) {
   const cfIp = request.headers.get('CF-Connecting-IP');
-  if (cfIp && cfIp.trim()) return cfIp.trim();
+  if (cfIp && cfIp.trim()) return normalizeIpForRateLimit(cfIp);
   const xff = request.headers.get('X-Forwarded-For');
-  if (xff && xff.trim()) return xff.split(',')[0].trim() || 'unknown';
+  if (xff && xff.trim()) return normalizeIpForRateLimit(xff.split(',')[0]);
   return 'unknown';
 }
 
@@ -80,6 +115,38 @@ export async function onRequestGet({ env }) {
   return jsonResponse({ ok: true, publicMode, message: 'Authenticated' }, 200);
 }
 
+async function recordAuthFailure(cache, rlKey, failState, env, emptyPassword = false) {
+  const now = Date.now();
+  const nextCount = (failState.resetAt > now ? failState.count : 0) + 1;
+  const nextResetAt = failState.resetAt > now ? failState.resetAt : (now + AUTH_WINDOW_SECONDS * 1000);
+  await writeFailureState(cache, rlKey, nextCount, nextResetAt);
+
+  // 失败渐进延时，拉高暴力破解成本（测试环境可通过 DISABLE_AUTH_DELAY='true' 跳过等待）
+  if (env.DISABLE_AUTH_DELAY !== 'true') {
+    const delayMs = Math.min(1200, nextCount * 150);
+    await new Promise(resolve => setTimeout(resolve, delayMs));
+  }
+
+  if (nextCount >= MAX_AUTH_FAILURES) {
+    const retryAfter = Math.max(1, Math.ceil((nextResetAt - Date.now()) / 1000));
+    const mins = Math.max(1, Math.ceil(retryAfter / 60));
+    return jsonResponse(
+      {
+        error: 'Too Many Requests',
+        message: `登录失败次数过多，请 ${mins} 分钟后再试`,
+        retryAfter,
+      },
+      429,
+      { 'Retry-After': String(retryAfter) }
+    );
+  }
+
+  return jsonResponse(
+    { error: 'Unauthorized', message: emptyPassword ? '请输入访问密码' : '密码错误，请重新输入' },
+    401
+  );
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   if (!env.DRIVE_PASSWORD) {
@@ -128,37 +195,12 @@ export async function onRequestPost(context) {
 
   const password = typeof body.password === 'string' ? body.password : '';
   if (!password) {
-    return jsonResponse({ error: 'Unauthorized', message: '请输入访问密码' }, 401);
+    return await recordAuthFailure(cache, rlKey, failState, env, true);
   }
 
   const matched = await timingSafeEqualStr(password, env.DRIVE_PASSWORD);
   if (!matched) {
-    const now = Date.now();
-    const nextCount = (failState.resetAt > now ? failState.count : 0) + 1;
-    const nextResetAt = failState.resetAt > now ? failState.resetAt : (now + AUTH_WINDOW_SECONDS * 1000);
-    await writeFailureState(cache, rlKey, nextCount, nextResetAt);
-
-    // 失败渐进延时，拉高暴力破解成本（测试环境可通过 DISABLE_AUTH_DELAY='true' 跳过等待）
-    if (env.DISABLE_AUTH_DELAY !== 'true') {
-      const delayMs = Math.min(1200, nextCount * 150);
-      await new Promise(resolve => setTimeout(resolve, delayMs));
-    }
-
-    if (nextCount >= MAX_AUTH_FAILURES) {
-      const retryAfter = Math.max(1, Math.ceil((nextResetAt - Date.now()) / 1000));
-      const mins = Math.max(1, Math.ceil(retryAfter / 60));
-      return jsonResponse(
-        {
-          error: 'Too Many Requests',
-          message: `登录失败次数过多，请 ${mins} 分钟后再试`,
-          retryAfter,
-        },
-        429,
-        { 'Retry-After': String(retryAfter) }
-      );
-    }
-
-    return jsonResponse({ error: 'Unauthorized', message: '密码错误，请重新输入' }, 401);
+    return await recordAuthFailure(cache, rlKey, failState, env, false);
   }
 
   if (cache) {

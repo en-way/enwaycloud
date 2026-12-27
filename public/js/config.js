@@ -34,10 +34,23 @@ export const MAX_TEXT_CACHE_BYTES = 8 * 1024 * 1024;         // 文本预览 LRU
 export const MAX_XLSX_CACHE_ITEMS = 3;                       // Excel 预览 LRU 条数上限
 export const MAX_XLSX_CACHE_BYTES = 30 * 1024 * 1024;        // Excel 预览 LRU 内存上限 30 MB
 
+export const VENDOR_URLS = {
+  pdfjs:       '/vendor/pdfjs/pdf.min.js?v=3.11.174',
+  pdfWorker:   '/vendor/pdfjs/pdf.worker.min.js?v=3.11.174',
+  jszip:       '/vendor/jszip.min.js?v=3.10.1',
+  xlsx:        '/vendor/xlsx.full.min.js?v=0.20.3',
+  docxPreview: '/vendor/docx-preview.min.js?v=20261208',
+  heicTo:      '/vendor/heic-to.min.js?v=20261208',
+};
+
+export function hasFullVirtualTree(appState) {
+  return Boolean(appState && appState.isVirtualTree && Array.isArray(appState.allObjects));
+}
+
 export const EXT_TYPE_MAP = {
   // 图片
   jpg:'image', jpeg:'image', png:'image', gif:'image', webp:'image',
-  svg:'image', bmp:'image', ico:'image', tiff:'image', avif:'image',
+  svg:'image', svgz:'image', bmp:'image', ico:'image', tiff:'image', avif:'image',
   heic:'image', heif:'image',
   // 视频
   mp4:'video', webm:'video', mov:'video', avi:'video', mkv:'video', flv:'video',
@@ -46,7 +59,7 @@ export const EXT_TYPE_MAP = {
   // 文本
   txt:'text', md:'text', log:'text', csv:'text', yaml:'text', yml:'text', ini:'text', conf:'text',
   // 代码
-  js:'code', ts:'code', jsx:'code', tsx:'code', html:'code', htm:'code',
+  js:'code', mjs:'code', cjs:'code', ts:'code', jsx:'code', tsx:'code', html:'code', htm:'code', xhtml:'code',
   css:'code', json:'code', xml:'code', sh:'code', bash:'code', py:'code',
   go:'code', rs:'code', java:'code', cpp:'code', c:'code', h:'code',
   php:'code', rb:'code', swift:'code', kt:'code', sql:'code', toml:'code',
@@ -92,7 +105,7 @@ export const TYPE_GROUPS = {
   archive: ['zip'],
 };
 
-const THUMB_EXCLUDED_EXTS = new Set(['heic', 'heif', 'svg']);
+const THUMB_EXCLUDED_EXTS = new Set(['heic', 'heif', 'svg', 'svgz']);
 
 export function getExt(key) {
   const name = getFileName(key);

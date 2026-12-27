@@ -16,6 +16,8 @@ import {
   escapeHtml,
   renderSvgIcon,
   renderFileBadge,
+  VENDOR_URLS,
+  hasFullVirtualTree,
 } from './config.js';
 import { state, dom, openOverlayModal, closeOverlayModal, syncBodyScrollLock } from './state.js';
 import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js';
@@ -118,7 +120,7 @@ dom.mkdirForm?.addEventListener('submit', async e => {
 });
 
 // ─── 文件夹 & 混合选区浏览器端 ZIP 打包下载（复用本地 JSZip · STORE 极速打包） ───
-const JSZIP_VENDOR_SRC = '/vendor/jszip.min.js';
+const JSZIP_VENDOR_SRC = VENDOR_URLS.jszip;
 
 let activeZipTask = null;
 
@@ -552,7 +554,7 @@ export async function deleteSelected() {
   const expandedKeySet = new Set(selected);
   let subItemCount = 0;
 
-  if (state.allObjects) {
+  if (hasFullVirtualTree(state)) {
     for (const selKey of selected) {
       if (selKey.endsWith('/')) {
         for (const obj of state.allObjects) {
@@ -590,7 +592,7 @@ export async function deleteSelected() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           keys: chunk,
-          expandFolders: !state.allObjects,
+          expandFolders: !hasFullVirtualTree(state),
         }),
       });
 
@@ -617,7 +619,7 @@ dom.btnBatchDelete?.addEventListener('click', deleteSelected);
 dom.btnSelectionClear?.addEventListener('click', clearSelection);
 
 // ─── 文件与文件夹重命名系统 ──────────────────────────────────────────────────
-const MOVE_BATCH_SIZE = 25; // 单次移动请求分片上限，避免触发 Cloudflare Workers 子请求配额
+const MOVE_BATCH_SIZE = 12; // 12 × 3 + 1 = 37，留足余量低于 Cloudflare Workers Free 50 子请求上限
 
 async function executeChunkedMove(items, defaultError = '移动失败') {
   const allResults = [];
@@ -705,6 +707,7 @@ async function submitRename(e) {
 
   let toKey = '';
   let items = [];
+  const hasFullTree = hasFullVirtualTree(state);
   if (isFolder) {
     const parentPrefix = key.slice(0, key.lastIndexOf('/', key.length - 2) + 1);
     toKey = parentPrefix + newName + '/';
@@ -715,19 +718,19 @@ async function submitRename(e) {
       return;
     }
 
-    if (state.allObjects) {
+    if (hasFullTree) {
       items = state.allObjects
         .filter(o => o.key.startsWith(key))
         .map(o => ({ from: o.key, to: toKey + o.key.slice(key.length) }));
     }
     if (items.length === 0) {
-      items = [{ from: key, to: toKey, expandFolder: !state.allObjects }];
+      items = [{ from: key, to: toKey, expandFolder: !hasFullTree }];
     }
   } else {
     const parentPrefix = key.includes('/') ? key.slice(0, key.lastIndexOf('/') + 1) : '';
     toKey = parentPrefix + newName;
 
-    const exists = state.allObjects
+    const exists = hasFullTree
       ? state.allObjects.some(o => o.key === toKey)
       : state.files.some(f => f.key === toKey);
     if (exists) {
@@ -743,10 +746,22 @@ async function submitRename(e) {
   dom.btnRenameSubmit.textContent = '重命名中...';
 
   try {
-    await executeChunkedMove(items, '重命名失败');
+    const { results } = await executeChunkedMove(items, '重命名失败');
+    const failedResults = results.filter(r => !r.success);
+    const succeededResults = results.filter(r => r.success);
 
-    optimisticMoveItems([{ from: key, to: toKey, isFolder }]);
-    showToast('重命名成功', 'success');
+    if (failedResults.length === 0) {
+      optimisticMoveItems([{ from: key, to: toKey, isFolder }]);
+      showToast('重命名成功', 'success');
+    } else {
+      const exactMappings = succeededResults
+        .filter(r => r.from && r.to)
+        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/'), exactOnly: true }));
+      if (exactMappings.length > 0) {
+        optimisticMoveItems(exactMappings);
+      }
+      showToast(`部分项目重命名失败（成功 ${succeededResults.length} 项，失败 ${failedResults.length} 项）`, 'warning');
+    }
     closeRenameModal();
   } catch (err) {
     dom.renameError.textContent = err.message;
@@ -770,7 +785,7 @@ let selectedMoveDest = null;
 function getAllFolderPaths() {
   const folders = new Set();
   folders.add('');
-  if (state.allObjects) {
+  if (hasFullVirtualTree(state)) {
     for (const obj of state.allObjects) {
       const parts = obj.key.split('/');
       let cur = '';
@@ -792,7 +807,7 @@ function getAllFolderPaths() {
 }
 
 function checkTargetExists(toKey, isFolder, destPrefix) {
-  if (state.allObjects) {
+  if (hasFullVirtualTree(state)) {
     if (isFolder) {
       return state.allObjects.some(o => o.key === toKey || o.key.startsWith(toKey));
     }
@@ -816,9 +831,10 @@ export function openMoveModal() {
   dom.moveSubtitle.textContent = `将移动选中的 ${selected.length} 个项目至目标目录`;
 
   let totalFiles = 0;
+  const hasFullTree = hasFullVirtualTree(state);
   selected.forEach(k => {
     if (k.endsWith('/')) {
-      if (state.allObjects) {
+      if (hasFullTree) {
         const countInFolder = state.allObjects.filter(o => o.key.startsWith(k)).length;
         totalFiles += Math.max(1, countInFolder);
       } else {
@@ -829,7 +845,9 @@ export function openMoveModal() {
     }
   });
 
-  dom.moveQuotaTip.innerHTML = `💡 该操作将移动 ${totalFiles} 个对象（预计物理消耗 ${totalFiles} 次写入额度，额外 List 扫描消耗严格为 0）`;
+  dom.moveQuotaTip.innerHTML = hasFullTree
+    ? `💡 该操作将移动 ${totalFiles} 个对象（预计消耗 ${totalFiles} 次写入与约 ${totalFiles * 2} 次读取，额外 List 扫描为 0）`
+    : `💡 当前处于大桶降级模式，移动文件夹时后端将按前缀展开（受单次 500 项限制）`;
 
   const allFolders = getAllFolderPaths();
   let treeHtml = '';
@@ -896,6 +914,7 @@ async function submitMove() {
 
   const items = [];
   const mappings = [];
+  const hasFullTree = hasFullVirtualTree(state);
 
   for (const k of selected) {
     const isFolder = k.endsWith('/');
@@ -911,14 +930,14 @@ async function submitMove() {
 
       mappings.push({ from: k, to: toKey, isFolder: true });
 
-      if (state.allObjects) {
+      if (hasFullTree) {
         const subObjs = state.allObjects.filter(o => o.key.startsWith(k));
         subObjs.forEach(o => {
           items.push({ from: o.key, to: toKey + o.key.slice(k.length) });
         });
       }
       if (!items.some(i => i.from.startsWith(k))) {
-        items.push({ from: k, to: toKey, expandFolder: !state.allObjects });
+        items.push({ from: k, to: toKey, expandFolder: !hasFullTree });
       }
     } else {
       const fileName = getFileName(k);
@@ -952,7 +971,7 @@ async function submitMove() {
       // 存在部分失败（如目录内某子文件冲突）时，按后端逐对象成功明细精确更新，避免误移失败子文件
       const exactMappings = succeededResults
         .filter(r => r.from && r.to)
-        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/') }));
+        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/'), exactOnly: true }));
       if (exactMappings.length > 0) {
         optimisticMoveItems(exactMappings);
       }
