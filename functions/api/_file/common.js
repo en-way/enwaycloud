@@ -64,10 +64,6 @@ export function purgeEdgeCache(context, requestUrl, keysOrKey, options = {}) {
       const prefix = trimmed.includes('/') ? trimmed.substring(0, trimmed.lastIndexOf('/') + 1) : '';
       dirUrl.search = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
       priorityUrls.add(dirUrl.toString());
-      if (!prefix) {
-        dirUrl.search = '?prefix=';
-        priorityUrls.add(dirUrl.toString());
-      }
 
       // 3. 单文件响应缓存（受单文件与总子请求预算上限约束）
       if (fileUrls.size < maxFilePurges) {
@@ -101,9 +97,13 @@ export async function listAllUnderPrefix(bucket, prefix, maxPages = MAX_EXPAND_P
     for (const obj of (listed.objects || [])) {
       objects.push(obj);
     }
-    if (listed.truncated && listed.cursor) {
-      cursor = listed.cursor;
+    if (listed.truncated) {
       truncated = true;
+      if (listed.cursor) {
+        cursor = listed.cursor;
+      } else {
+        break;
+      }
     } else {
       truncated = false;
       break;

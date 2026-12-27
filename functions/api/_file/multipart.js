@@ -3,7 +3,7 @@
  * R2 Multipart 分块上传生命周期处理器
  */
 
-import { validateAndNormalizeKey, jsonResponse, logStructured } from '../_utils.js';
+import { validateAndNormalizeKey, jsonResponse, logStructured, readTextWithLimit } from '../_utils.js';
 import { inferContentType } from './mime.js';
 import {
   MAX_JSON_BODY_BYTES,
@@ -25,11 +25,6 @@ export async function handleCreateMultipart(request, env, context) {
     return jsonResponse({ error: keyCheck.error }, 400);
   }
   const key = keyCheck.key;
-
-  const contentLength = Number(request.headers.get('Content-Length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
-    return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
-  }
 
   try {
     const contentType = inferContentType(key);
@@ -73,6 +68,9 @@ export async function handleUploadPart(request, env, context) {
   const contentLength = Number(request.headers.get('Content-Length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_SIMPLE_PUT_BYTES) {
     return jsonResponse({ error: '分块体积超过单次请求上限（100 MB）' }, 413);
+  }
+  if (!request.body) {
+    return jsonResponse({ error: '分块请求体不能为空' }, 400);
   }
 
   try {
@@ -118,9 +116,17 @@ export async function handleCompleteMultipart(request, env, context) {
     return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
   }
 
+  const readRes = await readTextWithLimit(request, MAX_JSON_BODY_BYTES);
+  if (!readRes.ok) {
+    if (readRes.reason === 'too_large') {
+      return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
+    }
+    return jsonResponse({ error: '请求体编码或读取失败' }, 400);
+  }
+
   let body = null;
   try {
-    body = await request.json();
+    body = JSON.parse(readRes.text);
   } catch (_) {
     return jsonResponse({ error: '请求体必须为有效 JSON' }, 400);
   }
@@ -131,6 +137,7 @@ export async function handleCompleteMultipart(request, env, context) {
 
   const { uploadId, parts } = body;
   const seenParts = new Set();
+  const normalizedParts = [];
   const validParts = Array.isArray(parts) && parts.length > 0 && parts.length <= 10000 && parts.every(p => {
     if (
       !isPlainObject(p)
@@ -144,6 +151,7 @@ export async function handleCompleteMultipart(request, env, context) {
       return false;
     }
     seenParts.add(p.partNumber);
+    normalizedParts.push({ partNumber: p.partNumber, etag: p.etag.trim() });
     return true;
   });
 
@@ -151,9 +159,11 @@ export async function handleCompleteMultipart(request, env, context) {
     return jsonResponse({ error: '缺少有效的 uploadId 或 parts 数据（禁止重复或超过 10000 个分块）' }, 400);
   }
 
+  normalizedParts.sort((a, b) => a.partNumber - b.partNumber);
+
   try {
     const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(key, uploadId.trim());
-    const object = await multipartUpload.complete(parts);
+    const object = await multipartUpload.complete(normalizedParts);
     purgeEdgeCache(context, request.url, key);
 
     return jsonResponse({
@@ -196,10 +206,14 @@ export async function handleAbortMultipart(request, env, context) {
     await multipartUpload.abort();
     return jsonResponse({ success: true, message: '分块上传已中止' });
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/NoSuchUpload|not found|expired/i.test(message)) {
+      return jsonResponse({ error: '分块上传会话已不存在或已过期', code: 'NO_SUCH_UPLOAD' }, 404);
+    }
     logStructured('error', 'file.abort_multipart_failed', {
       requestId,
       key,
-      error: err instanceof Error ? err.message : String(err),
+      error: message,
     });
     return jsonResponse({ error: '中止分块上传失败，请稍后重试' }, 500);
   }

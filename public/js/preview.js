@@ -14,27 +14,27 @@ import {
   escapeHtml,
   renderSvgIcon,
   renderFileBadge,
-} from './config.js?v=20261227_08';
-import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20261227_08';
-import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20261227_08';
-import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20261227_08';
-import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20261227_08';
-import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20261227_08';
+} from './config.js?v=20261227_09';
+import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20261227_09';
+import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20261227_09';
+import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20261227_09';
+import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20261227_09';
+import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20261227_09';
 import {
   previewSession,
   runPreviewCleanup,
   cancelHeicPrefetch,
   isPreviewSessionActive,
   renderPreviewFallback,
-} from './preview/session.js?v=20261227_08';
-import { renderPdfPreview } from './preview/pdf.js?v=20261227_08';
-import { renderImageGallery } from './preview/image.js?v=20261227_08';
+} from './preview/session.js?v=20261227_09';
+import { renderPdfPreview } from './preview/pdf.js?v=20261227_09';
+import { renderImageGallery } from './preview/image.js?v=20261227_09';
 import {
   renderDocxPreview,
   renderExcelPreview,
   renderZipPreview,
   renderTextPreview,
-} from './preview/docs.js?v=20261227_08';
+} from './preview/docs.js?v=20261227_09';
 
 export { loadScript, loadHeicToModule, readZipEntryWithLimit, sanitizeDocxContainer };
 
@@ -103,8 +103,8 @@ export async function openPreview(file) {
         const res = await apiFetch(mediaUrl, { signal: abortController.signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const text = await res.text();
-        setTextCache(file.key, text, fileVer);
         if (!isPreviewSessionActive(sessionId)) return;
+        setTextCache(file.key, text, fileVer);
         renderTextPreview(text);
       } catch (err) {
         if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
@@ -187,13 +187,15 @@ let isDeletingPreviewItem = false;
 dom.btnPreviewDel?.addEventListener('click', async () => {
   if (!state.previewItem || isDeletingPreviewItem) return;
   const key = state.previewItem.key;
+  const reqEpoch = state.authEpoch;
   const confirmed = await showConfirm('确认删除', `确定要删除 "${getFileName(key)}" 吗？`);
-  if (!confirmed) return;
+  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
 
   isDeletingPreviewItem = true;
   dom.btnPreviewDel.disabled = true;
   try {
     const res = await apiFetch(`${API.file}?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     if (res.ok) {
       showToast('文件已彻底删除', 'success');
       closePreview();
@@ -203,6 +205,7 @@ dom.btnPreviewDel?.addEventListener('click', async () => {
       showToast(data.error || '删除失败', 'error');
     }
   } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast('网络错误：' + err.message, 'error');
   } finally {
     isDeletingPreviewItem = false;

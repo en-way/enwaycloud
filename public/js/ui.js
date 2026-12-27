@@ -15,10 +15,10 @@ import {
   renderSvgIcon,
   renderFileBadge,
   hasFullVirtualTree,
-} from './config.js?v=20261227_08';
-import { state, dom, syncBodyScrollLock } from './state.js?v=20261227_08';
-import { buildMediaUrl } from './api.js?v=20261227_08';
-import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261227_08';
+} from './config.js?v=20261227_09';
+import { state, dom, syncBodyScrollLock } from './state.js?v=20261227_09';
+import { buildMediaUrl } from './api.js?v=20261227_09';
+import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261227_09';
 
 export function formatFolderMeta(stats) {
   if (!stats) {
@@ -94,9 +94,14 @@ export function isDrawerOpen() {
 }
 
 let drawerRafId = 0;
+let drawerCloseTimer = 0;
 
 export function openDrawer() {
   if (!dom.sidebar || !dom.drawerBackdrop) return;
+  if (drawerCloseTimer) {
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = 0;
+  }
   if (drawerRafId) cancelAnimationFrame(drawerRafId);
   dom.drawerBackdrop.hidden = false;
   drawerRafId = requestAnimationFrame(() => {
@@ -115,11 +120,16 @@ export function closeDrawer() {
     cancelAnimationFrame(drawerRafId);
     drawerRafId = 0;
   }
+  if (drawerCloseTimer) {
+    clearTimeout(drawerCloseTimer);
+    drawerCloseTimer = 0;
+  }
   dom.sidebar.classList.remove('drawer-open');
   dom.drawerBackdrop.classList.remove('is-open');
   dom.btnMenu?.setAttribute('aria-expanded', 'false');
   syncBodyScrollLock();
-  setTimeout(() => {
+  drawerCloseTimer = setTimeout(() => {
+    drawerCloseTimer = 0;
     if (!dom.sidebar.classList.contains('drawer-open')) {
       dom.drawerBackdrop.hidden = true;
     }
@@ -547,8 +557,9 @@ export function renderBreadcrumb(prefix) {
 
   // 手机端路径很长时自动滚到最右侧查看当前目录
   requestAnimationFrame(() => {
-    if (dom.breadcrumb) {
-      dom.breadcrumb.scrollLeft = dom.breadcrumb.scrollWidth;
+    const scroller = dom.breadcrumb?.parentElement || dom.breadcrumb;
+    if (scroller) {
+      scroller.scrollLeft = scroller.scrollWidth;
     }
   });
 }
@@ -629,9 +640,12 @@ function getSortedItems() {
       return sortDir === 'asc' ? (a.size || 0) - (b.size || 0) : (b.size || 0) - (a.size || 0);
     }
     if (sortKey === 'date') {
-      const da = a.uploaded ? new Date(a.uploaded) : 0;
-      const db = b.uploaded ? new Date(b.uploaded) : 0;
-      return sortDir === 'asc' ? da - db : db - da;
+      const rawA = a.uploaded ? Date.parse(a.uploaded) : NaN;
+      const rawB = b.uploaded ? Date.parse(b.uploaded) : NaN;
+      const da = Number.isFinite(rawA) ? rawA : 0;
+      const db = Number.isFinite(rawB) ? rawB : 0;
+      if (da !== db) return sortDir === 'asc' ? da - db : db - da;
+      return getFileName(a.key).toLowerCase().localeCompare(getFileName(b.key).toLowerCase());
     }
     return 0;
   });
@@ -807,8 +821,8 @@ export function renderFileList() {
 
   renderedItemMap.clear();
 
-  // 仅在切换目录、切换分类或切换视图模式时播放交错渐入，排序/单文件操作不重播闪烁
-  const staggerKey = `${state.currentPrefix}\x00${state.typeFilter}\x00${state.searchQuery}\x00${state.viewMode}`;
+  // 仅在切换目录、切换分类或切换视图模式时播放交错渐入，搜索输入/排序/单文件操作不重播闪烁
+  const staggerKey = `${state.currentPrefix}\x00${state.typeFilter}\x00${state.viewMode}`;
   const shouldAnimate = staggerKey !== lastStaggerKey;
   lastStaggerKey = staggerKey;
 

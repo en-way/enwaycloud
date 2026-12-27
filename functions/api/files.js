@@ -91,7 +91,7 @@ export async function onRequestGet(context) {
       });
       if (cacheKey && context && typeof context.waitUntil === 'function') {
         try {
-          context.waitUntil(cache.put(cacheKey, edgeResponse.clone()));
+          context.waitUntil(cache.put(cacheKey, edgeResponse.clone()).catch(() => {}));
         } catch (_) {}
       }
       return withHeaders(edgeResponse, { 'Cache-Control': 'private, no-cache' });
@@ -190,7 +190,7 @@ export async function onRequestGet(context) {
     });
     if (cacheKey && context && typeof context.waitUntil === 'function') {
       try {
-        context.waitUntil(cache.put(cacheKey, edgeResponse.clone()));
+        context.waitUntil(cache.put(cacheKey, edgeResponse.clone()).catch(() => {}));
       } catch (_) {}
     }
     return withHeaders(edgeResponse, { 'Cache-Control': 'private, no-cache' });

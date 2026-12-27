@@ -2,9 +2,9 @@
  * public/app.js — R2 云盘前端入口协调模块 (原生 ES Modules · HttpOnly Cookie 会话版)
  */
 
-import { API, DIR_CACHE_TTL } from './js/config.js?v=20261227_08';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261227_08';
-import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261227_08';
+import { API, DIR_CACHE_TTL } from './js/config.js?v=20261227_09';
+import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261227_09';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261227_09';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -13,7 +13,7 @@ import {
   updateStorageUI,
   bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
-} from './js/cache.js?v=20261227_08';
+} from './js/cache.js?v=20261227_09';
 import {
   setLoading,
   renderBreadcrumb,
@@ -30,9 +30,9 @@ import {
   expandAncestors,
   setSearchQuery,
   clearSearchState,
-} from './js/ui.js?v=20261227_08';
-import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261227_08';
-import './js/upload.js?v=20261227_08';
+} from './js/ui.js?v=20261227_09';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261227_09';
+import './js/upload.js?v=20261227_09';
 import {
   closeMkdirModal,
   closeRenameModal,
@@ -47,7 +47,7 @@ import {
   isFabMenuOpen,
   abortActiveZipDownload,
   registerActionNavHandlers,
-} from './js/actions.js?v=20261227_08';
+} from './js/actions.js?v=20261227_09';
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });
@@ -98,7 +98,10 @@ function hideLoader() {
 }
 
 let loadSeq = 0;
-let authEpoch = 0;
+let isLoggingOut = false;
+
+const EYE_ICON_OPEN = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_ICON_CLOSED = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`;
 
 function closeAllOverlays() {
   cancelActiveConfirm();
@@ -113,7 +116,25 @@ function closeAllOverlays() {
   closeRowSheet();
 }
 
+function resetClientSessionState() {
+  clearDirCache({ clearProgress: true });
+  state.currentPrefix = '';
+  state.files = [];
+  state.folders = [];
+  state.selectedKeys.clear();
+  state.typeFilter = 'all';
+  state.loading = false;
+  setLoading(false);
+  clearSearchState();
+}
+
 function showLogin() {
+  if (dom.passwordInput) {
+    dom.passwordInput.type = 'password';
+  }
+  if (dom.eyeIcon) {
+    dom.eyeIcon.innerHTML = EYE_ICON_OPEN;
+  }
   dom.loginModal.hidden = false;
   dom.app.hidden = true;
   setTimeout(() => dom.passwordInput?.focus(), 150);
@@ -121,19 +142,12 @@ function showLogin() {
 
 window.addEventListener('auth:unauthorized', () => {
   if (!dom.app.hidden) {
-    authEpoch++;
+    state.authEpoch++;
     loadSeq++;
+    inFlightRequests.clear();
     abortActiveZipDownload(false);
     closeAllOverlays();
-    clearDirCache({ clearProgress: true });
-    state.currentPrefix = '';
-    state.files = [];
-    state.folders = [];
-    state.selectedKeys.clear();
-    state.typeFilter = 'all';
-    state.loading = false;
-    setLoading(false);
-    clearSearchState();
+    resetClientSessionState();
     showLogin();
     showToast('会话已过期，请重新验证', 'warning');
   }
@@ -148,11 +162,16 @@ function showApp() {
   window.dispatchEvent(new CustomEvent('auth:authorized'));
 }
 
+let isLoggingIn = false;
 dom.loginForm.addEventListener('submit', async e => {
   e.preventDefault();
-  const pwd = dom.passwordInput.value.trim();
+  if (isLoggingIn) return;
+  const pwd = dom.passwordInput.value;
   if (!pwd) return;
 
+  isLoggingIn = true;
+  const submitBtn = dom.loginForm.querySelector('button[type="submit"]');
+  if (submitBtn) submitBtn.disabled = true;
   dom.loginBtnText.textContent = '验证中...';
   dom.loginSpinner.hidden = false;
   dom.loginError.hidden = true;
@@ -182,6 +201,8 @@ dom.loginForm.addEventListener('submit', async e => {
     dom.loginError.textContent = '网络连接异常，请重试';
     dom.loginError.hidden = false;
   } finally {
+    isLoggingIn = false;
+    if (submitBtn) submitBtn.disabled = false;
     dom.loginBtnText.textContent = '解锁进入';
     dom.loginSpinner.hidden = true;
   }
@@ -190,30 +211,27 @@ dom.loginForm.addEventListener('submit', async e => {
 dom.togglePassword.addEventListener('click', () => {
   const isText = dom.passwordInput.type === 'text';
   dom.passwordInput.type = isText ? 'password' : 'text';
-  dom.eyeIcon.innerHTML = isText
-    ? `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`
-    : `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`;
+  dom.eyeIcon.innerHTML = isText ? EYE_ICON_OPEN : EYE_ICON_CLOSED;
 });
 
 async function handleLogout() {
-  authEpoch++;
+  if (isLoggingOut) return;
+  isLoggingOut = true;
+  state.authEpoch++;
   loadSeq++;
+  inFlightRequests.clear();
   abortActiveZipDownload(false);
   closeAllOverlays();
+  // 先派发 auth:logout 让 upload.js 能在 Cookie 清除前尽力 abort 活跃/断点分片上传
   window.dispatchEvent(new CustomEvent('auth:logout'));
-  try {
-    await apiFetch(API.auth, { method: 'DELETE' });
-  } catch (_) {}
-  clearDirCache({ clearProgress: true });
-  state.currentPrefix = '';
-  state.files = [];
-  state.folders = [];
-  state.selectedKeys.clear();
-  state.typeFilter = 'all';
-  state.loading = false;
-  setLoading(false);
-  clearSearchState();
+  const logoutReq = apiFetch(API.auth, { method: 'DELETE' }).catch(() => {});
+  resetClientSessionState();
   showLogin();
+  try {
+    await logoutReq;
+  } finally {
+    isLoggingOut = false;
+  }
 }
 
 dom.btnLogout?.addEventListener('click', handleLogout);
@@ -226,11 +244,23 @@ dom.btnMenu?.addEventListener('click', () => {
 dom.btnDrawerClose?.addEventListener('click', closeDrawer);
 dom.drawerBackdrop?.addEventListener('click', closeDrawer);
 
+if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+  const desktopMq = window.matchMedia('(min-width: 900px)');
+  const onDesktopChange = e => {
+    if (e.matches && isDrawerOpen()) closeDrawer();
+  };
+  if (typeof desktopMq.addEventListener === 'function') {
+    desktopMq.addEventListener('change', onDesktopChange);
+  } else if (typeof desktopMq.addListener === 'function') {
+    desktopMq.addListener(onDesktopChange);
+  }
+}
+
 // ─── 文件数据加载 (全盘轻量虚拟树 + localStorage 持久化 + 请求合并) ───────────────
 export async function loadFiles(prefix = '', forceRefresh = false) {
   const seq = ++loadSeq;
-  const epoch = authEpoch;
-  const isSessionAlive = () => epoch === authEpoch && !dom.app.hidden;
+  const epoch = state.authEpoch;
+  const isSessionAlive = () => epoch === state.authEpoch && !dom.app.hidden;
   const isActiveView = () => isSessionAlive() && seq === loadSeq && state.currentPrefix === prefix;
   const prevPrefix = state.currentPrefix;
   state.loading = true;
@@ -239,7 +269,7 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
     expandAncestors(prefix);
   }
   state.typeFilter = 'all';
-  if (prefix !== prevPrefix) {
+  if (prefix !== prevPrefix || (!forceRefresh && prefix === '' && state.searchQuery)) {
     clearSearchState();
   }
   state.selectedKeys.clear();
@@ -308,19 +338,15 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       const res = await apiFetch(reqUrl);
       if (res.status === 401 || res.status === 503) {
         if (!dom.app.hidden || res.status === 503) {
-          authEpoch++;
+          state.authEpoch++;
           loadSeq++;
+          inFlightRequests.clear();
           abortActiveZipDownload(false);
           closeAllOverlays();
-          clearDirCache({ clearProgress: true });
-          state.currentPrefix = '';
-          state.files = [];
-          state.folders = [];
-          state.selectedKeys.clear();
-          state.typeFilter = 'all';
-          state.loading = false;
-          setLoading(false);
-          clearSearchState();
+          if (res.status === 503) {
+            window.dispatchEvent(new CustomEvent('auth:pause', { detail: { status: 503 } }));
+          }
+          resetClientSessionState();
           showLogin();
           if (res.status === 503) {
             dom.loginError.textContent = '服务端尚未完成访问密码配置，请联系管理员';
@@ -417,7 +443,9 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
         showToast('网络错误：' + err.message, 'error');
       }
     } finally {
-      inFlightRequests.delete(inFlightKey);
+      if (inFlightRequests.get(inFlightKey) === fetchPromise) {
+        inFlightRequests.delete(inFlightKey);
+      }
       if (seq === loadSeq) {
         state.loading = false;
         setLoading(false);

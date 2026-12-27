@@ -499,3 +499,220 @@ describe('files.js & file.js data safety and Range cache', () => {
     assert.ok(deletedUrls.length <= 24, `expected <= 24 total cross-dir cache deletes, got ${deletedUrls.length}`);
   });
 });
+
+describe('PR #7 zero-bug backend regressions', () => {
+  let cache;
+
+  beforeEach(() => {
+    cache = createMemoryCache();
+    globalThis.caches = { default: cache };
+  });
+
+  afterEach(() => {
+    delete globalThis.caches;
+  });
+
+  it('keeps public/_headers free of no-cache pollution on /vendor/* and sets form-action self', async () => {
+    const fs = await import('node:fs');
+    const headersText = fs.readFileSync(new URL('../public/_headers', import.meta.url), 'utf8');
+    const blocks = new Map();
+    let current = null;
+    for (const rawLine of headersText.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (!rawLine.startsWith(' ') && !rawLine.startsWith('\t')) {
+        current = line;
+        blocks.set(current, []);
+      } else if (current) {
+        blocks.get(current).push(line);
+      }
+    }
+    const globalLines = blocks.get('/*') || [];
+    assert.equal(globalLines.some(l => /^Cache-Control:/i.test(l)), false, '/* must not set Cache-Control to avoid comma-concat pollution on /vendor/*');
+    assert.ok(globalLines.some(l => /^Content-Security-Policy:/i.test(l) && l.includes("form-action 'self'")), 'CSP must include form-action self');
+    assert.ok((blocks.get('/') || []).some(l => /^Cache-Control:\s*no-cache$/i.test(l)));
+    assert.ok((blocks.get('/index.html') || []).some(l => /^Cache-Control:\s*no-cache$/i.test(l)));
+    assert.ok((blocks.get('/vendor/*') || []).some(l => /immutable/i.test(l)));
+  });
+
+  it('returns 412 for failed If-Match/If-Unmodified-Since, downgrades mismatched If-Range to 200, and marks 416 no-store', async () => {
+    const bucket = createMemoryBucket({ 'doc.txt': { body: '0123456789', etag: 'abc123' } });
+    const origGet = bucket.get.bind(bucket);
+    bucket.get = async (key, opts) => {
+      const obj = await origGet(key);
+      if (!obj) return null;
+      const ifMatch = opts?.onlyIf instanceof Headers ? opts.onlyIf.get('If-Match') : null;
+      const currentQuoted = obj.etag.startsWith('"') ? obj.etag : `"${obj.etag}"`;
+      if (ifMatch && ifMatch !== currentQuoted && ifMatch !== '*') {
+        return { key: obj.key, size: obj.size, etag: obj.etag, httpEtag: currentQuoted, uploaded: obj.uploaded, httpMetadata: obj.httpMetadata };
+      }
+      const rangeHdr = opts?.range instanceof Headers ? opts.range.get('Range') : null;
+      if (rangeHdr) {
+        const m = /^bytes=(\d+)-(\d*)$/.exec(rangeHdr.trim());
+        if (m) {
+          const start = Number(m[1]);
+          const end = m[2] ? Math.min(Number(m[2]), obj.size - 1) : obj.size - 1;
+          if (start >= obj.size || start > end) throw new Error('RangeNotSatisfiable');
+          const full = await new Response(obj.body).arrayBuffer();
+          const slice = new Uint8Array(full).slice(start, end + 1);
+          return {
+            ...obj,
+            body: new ReadableStream({ start(c) { c.enqueue(slice); c.close(); } }),
+            range: { offset: start, length: slice.byteLength },
+          };
+        }
+      }
+      return obj;
+    };
+
+    const ifMatchRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=doc.txt', {
+      headers: { 'If-Match': '"wrong-etag"' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(ifMatchRes.status, 412);
+
+    const ifRangeMismatch = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=doc.txt', {
+      headers: { Range: 'bytes=0-3', 'If-Range': '"old-etag"' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(ifRangeMismatch.status, 200);
+    assert.equal(ifRangeMismatch.headers.get('ETag'), '"abc123"');
+    assert.equal(await ifRangeMismatch.text(), '0123456789');
+
+    const badRangeRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=doc.txt', {
+      headers: { Range: 'bytes=999-1000' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(badRangeRes.status, 416);
+    assert.equal(badRangeRes.headers.get('Cache-Control'), 'private, no-store');
+  });
+
+  it('validates empty uploadPart body, sorts completeMultipart parts, and returns 404 on abort NoSuchUpload', async () => {
+    const bucket = createMemoryBucket();
+    let completedParts = null;
+    bucket.resumeMultipartUpload = () => ({
+      uploadPart: async () => ({ partNumber: 1, etag: 'e1' }),
+      complete: async parts => { completedParts = parts; return { key: 'big.bin', size: 10, etag: 'done' }; },
+      abort: async () => { throw new Error('NoSuchUpload: gone'); },
+    });
+
+    const emptyPartRes = await fileOnRequest(makeContext(new Request(
+      'https://drive.example.com/api/file?key=big.bin&action=uploadPart&uploadId=u1&partNumber=1',
+      { method: 'PUT' }
+    ), { R2_BUCKET: bucket }));
+    assert.equal(emptyPartRes.status, 400);
+
+    const compRes = await fileOnRequest(makeContext(new Request(
+      'https://drive.example.com/api/file?key=big.bin&action=completeMultipart',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          uploadId: 'u1',
+          parts: [
+            { partNumber: 2, etag: ' e2 ' },
+            { partNumber: 1, etag: ' e1 ' },
+          ],
+        }),
+      }
+    ), { R2_BUCKET: bucket }));
+    assert.equal(compRes.status, 200);
+    assert.deepEqual(completedParts, [
+      { partNumber: 1, etag: 'e1' },
+      { partNumber: 2, etag: 'e2' },
+    ]);
+
+    const abortRes = await fileOnRequest(makeContext(new Request(
+      'https://drive.example.com/api/file?key=big.bin&action=abortMultipart&uploadId=u1',
+      { method: 'DELETE' }
+    ), { R2_BUCKET: bucket }));
+    assert.equal(abortRes.status, 404);
+    assert.equal((await abortRes.json()).code, 'NO_SUCH_UPLOAD');
+  });
+
+  it('rejects chain/swap move with default overwrite:false, caps expandFolder to 6, and warns on cleanup delete error', async () => {
+    const bucket = createMemoryBucket({
+      'a.txt': 'A',
+      'b.txt': 'B',
+      ...Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`bulk/f${i}.txt`, String(i)])),
+    });
+
+    const swapRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?action=move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ from: 'a.txt', to: 'b.txt' }, { from: 'b.txt', to: 'a.txt' }] }),
+    }), { R2_BUCKET: bucket }));
+    assert.equal(swapRes.status, 400);
+
+    const bigExpandRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?action=move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ from: 'bulk/', to: 'bulk2/', expandFolder: true }] }),
+    }), { R2_BUCKET: bucket }));
+    assert.equal(bigExpandRes.status, 400);
+
+    bucket.delete = async () => { throw new Error('R2 delete outage'); };
+    const warnRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?action=move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ from: 'a.txt', to: 'c.txt' }] }),
+    }), { R2_BUCKET: bucket }));
+    assert.equal(warnRes.status, 200);
+    const warnData = await warnRes.json();
+    assert.deepEqual(warnData.cleanupFailedKeys, ['a.txt']);
+    assert.ok(warnData.warning);
+  });
+
+  it('caps streaming auth body at 4KB, sets hardened session cookie, and normalizes expanded/hex IPv4-mapped IPv6', async () => {
+    assert.equal(normalizeIpForRateLimit('0:0:0:0:0:ffff:1.2.3.4'), '1.2.3.4');
+    assert.equal(normalizeIpForRateLimit('0000:0000:0000:0000:0000:FFFF:0102:0304'), '1.2.3.4');
+
+    const bigStream = new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(JSON.stringify({ password: 'x'.repeat(5000) })));
+        c.close();
+      },
+    });
+    const overRes = await authPost({
+      request: new Request('https://drive.example.com/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bigStream,
+        duplex: 'half',
+      }),
+      env: { DRIVE_PASSWORD: 'secret', DISABLE_AUTH_DELAY: 'true' },
+    });
+    assert.equal(overRes.status, 413);
+
+    const okRes = await authPost({
+      request: new Request('https://drive.example.com/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'secret' }),
+      }),
+      env: { DRIVE_PASSWORD: 'secret', DISABLE_AUTH_DELAY: 'true' },
+    });
+    assert.equal(okRes.status, 200);
+    const setCookie = okRes.headers.get('Set-Cookie') || '';
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    assert.match(setCookie, /Secure/i);
+    assert.match(setCookie, /Path=\/api/i);
+  });
+
+  it('returns recursive folder files and emptyDirs with private no-cache', async () => {
+    const bucket = createMemoryBucket({
+      'sub/a.txt': 'hello',
+      'sub/nested/b.txt': 'world',
+      'sub/empty/': '',
+    });
+    const res = await filesGet(makeContext(
+      new Request('https://drive.example.com/api/files?prefix=sub/&recursive=1'),
+      { R2_BUCKET: bucket }
+    ));
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('Cache-Control'), 'private, no-cache');
+    const data = await res.json();
+    assert.equal(data.recursive, true);
+    assert.deepEqual(data.files.map(f => f.key), ['sub/a.txt', 'sub/nested/b.txt']);
+    assert.deepEqual(data.emptyDirs, ['sub/empty/']);
+  });
+});
+

@@ -3,10 +3,10 @@
  * 手机端 FAB 快捷菜单与单项 Bottom Sheet 控制
  */
 
-import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_08';
-import { state, dom, syncBodyScrollLock } from '../state.js?v=20261227_08';
-import { getFolderStats } from '../cache.js?v=20261227_08';
-import { formatFolderMeta } from '../ui.js?v=20261227_08';
+import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_09';
+import { state, dom, syncBodyScrollLock } from '../state.js?v=20261227_09';
+import { getFolderStats } from '../cache.js?v=20261227_09';
+import { formatFolderMeta } from '../ui.js?v=20261227_09';
 
 let mobileHandlers = {
   onOpenMkdir: () => {},
@@ -19,14 +19,20 @@ export function registerMobileActionHandlers(handlers) {
 
 // ─── 手机端 FAB 与快捷菜单 ─────────────────────────────────────────────────────
 export function isFabMenuOpen() {
-  return Boolean(dom.fabMenu && !dom.fabMenu.hidden);
+  return Boolean(dom.fabMenu && dom.fabMenu.classList?.contains('is-open'));
 }
 
 let fabMenuRafId = 0;
+let fabMenuCloseTimer = 0;
 let rowSheetRafId = 0;
+let rowSheetCloseTimer = 0;
 
 export function openFabMenu() {
   if (!dom.fabMenu || !dom.fabBackdrop) return;
+  if (fabMenuCloseTimer) {
+    clearTimeout(fabMenuCloseTimer);
+    fabMenuCloseTimer = 0;
+  }
   if (fabMenuRafId) cancelAnimationFrame(fabMenuRafId);
   dom.fabBackdrop.hidden = false;
   dom.fabMenu.hidden = false;
@@ -47,12 +53,17 @@ export function closeFabMenu() {
     cancelAnimationFrame(fabMenuRafId);
     fabMenuRafId = 0;
   }
+  if (fabMenuCloseTimer) {
+    clearTimeout(fabMenuCloseTimer);
+    fabMenuCloseTimer = 0;
+  }
   dom.fabBackdrop.classList.remove('is-open');
   dom.fabMenu.classList.remove('is-open');
   dom.fabAdd?.classList.remove('is-open');
   dom.fabAdd?.setAttribute('aria-expanded', 'false');
   syncBodyScrollLock();
-  setTimeout(() => {
+  fabMenuCloseTimer = setTimeout(() => {
+    fabMenuCloseTimer = 0;
     if (!dom.fabMenu.classList.contains('is-open')) {
       dom.fabMenu.hidden = true;
       dom.fabBackdrop.hidden = true;
@@ -76,11 +87,15 @@ dom.fabBtnMkdir?.addEventListener('click', () => {
 
 // ─── 手机端单项 Bottom Sheet ──────────────────────────────────────────────────
 export function isRowSheetOpen() {
-  return Boolean(dom.rowSheet && !dom.rowSheet.hidden);
+  return Boolean(dom.rowSheet && dom.rowSheet.classList?.contains('is-open'));
 }
 
 export function openRowSheet(entry) {
   if (!dom.rowSheet || !dom.rowSheetBackdrop || !entry) return;
+  if (rowSheetCloseTimer) {
+    clearTimeout(rowSheetCloseTimer);
+    rowSheetCloseTimer = 0;
+  }
   if (rowSheetRafId) cancelAnimationFrame(rowSheetRafId);
   state.activeSheetItem = entry;
 
@@ -131,11 +146,16 @@ export function closeRowSheet() {
     cancelAnimationFrame(rowSheetRafId);
     rowSheetRafId = 0;
   }
+  if (rowSheetCloseTimer) {
+    clearTimeout(rowSheetCloseTimer);
+    rowSheetCloseTimer = 0;
+  }
   dom.rowSheetBackdrop.classList.remove('is-open');
   dom.rowSheet.classList.remove('is-open');
   state.activeSheetItem = null;
   syncBodyScrollLock();
-  setTimeout(() => {
+  rowSheetCloseTimer = setTimeout(() => {
+    rowSheetCloseTimer = 0;
     if (!dom.rowSheet.classList.contains('is-open')) {
       dom.rowSheet.hidden = true;
       dom.rowSheetBackdrop.hidden = true;

@@ -12,18 +12,18 @@ import {
   getFileType,
   escapeHtml,
   renderSvgIcon,
-} from '../config.js?v=20261227_08';
-import { dom } from '../state.js?v=20261227_08';
-import { apiFetch, downloadFile, showToast } from '../api.js?v=20261227_08';
-import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261227_08';
-import { loadScript } from '../vendor-loader.js?v=20261227_08';
+} from '../config.js?v=20261227_09';
+import { dom } from '../state.js?v=20261227_09';
+import { apiFetch, downloadFile, showToast } from '../api.js?v=20261227_09';
+import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261227_09';
+import { loadScript } from '../vendor-loader.js?v=20261227_09';
 import {
   MAX_ZIP_EXTRACT_BYTES,
   readZipEntryWithLimit,
   sanitizeDocxZipBlob,
   sanitizeDocxContainer,
-} from './security.js?v=20261227_08';
-import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261227_08';
+} from './security.js?v=20261227_09';
+import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261227_09';
 
 const XLSX_VENDOR_SRC = VENDOR_URLS.xlsx;
 const MAX_ZIP_DISPLAY_ENTRIES = 500;
@@ -272,11 +272,12 @@ export async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
       if (!isPreviewSessionActive(sessionId)) return;
       if (stageTip) stageTip.textContent = '正在解析工作簿...';
       buffer = await res.arrayBuffer();
+      if (!isPreviewSessionActive(sessionId)) return;
       setXlsxCache(file.key, buffer, fileVer);
     } else {
       await loadScript(XLSX_VENDOR_SRC);
+      if (!isPreviewSessionActive(sessionId)) return;
     }
-    if (!isPreviewSessionActive(sessionId)) return;
 
     const workbook = window.XLSX.read(buffer, { type: 'array' });
     const sheetNames = workbook.SheetNames || [];
@@ -580,16 +581,23 @@ export function renderTextPreview(text) {
     } catch (_) {}
 
     if (!copied) {
+      let ta = null;
       try {
-        const ta = document.createElement('textarea');
+        ta = document.createElement('textarea');
         ta.value = text;
         ta.setAttribute('readonly', '');
-        ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+        ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
-        copied = document.execCommand('copy');
-        document.body.removeChild(ta);
-      } catch (_) {}
+        if (typeof ta.setSelectionRange === 'function') {
+          ta.setSelectionRange(0, text.length);
+        }
+        copied = Boolean(document.execCommand('copy'));
+      } catch (_) {
+      } finally {
+        if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+      }
     }
 
     if (copied) {

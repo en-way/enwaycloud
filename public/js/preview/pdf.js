@@ -3,11 +3,11 @@
  * PDF Range 流式按页预览（适应屏宽 / 页码输入跳转 / 记忆进度 / 边缘手势翻页 / DPR 像素保护）
  */
 
-import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261227_08';
-import { dom } from '../state.js?v=20261227_08';
-import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261227_08';
-import { loadScript } from '../vendor-loader.js?v=20261227_08';
-import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261227_08';
+import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261227_09';
+import { dom } from '../state.js?v=20261227_09';
+import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261227_09';
+import { loadScript } from '../vendor-loader.js?v=20261227_09';
+import { setPreviewCleanup, isPreviewSessionActive, hasHigherModalOpen, renderPreviewFallback } from './session.js?v=20261227_09';
 
 const MAX_PDF_CANVAS_PIXELS = 16_000_000;
 
@@ -245,7 +245,9 @@ export async function renderPdfPreview(file, mediaUrl, sessionId) {
 
     keydownHandler = e => {
       if (!isPreviewSessionActive(sessionId)) return;
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      if (hasHigherModalOpen()) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
       if (e.key === 'ArrowLeft') {
         if (currentPageNum > 1) { currentPageNum--; wrap.scrollTop = 0; queueRenderPage(currentPageNum); }
       } else if (e.key === 'ArrowRight') {

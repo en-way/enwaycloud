@@ -3,9 +3,9 @@
  * 预览弹窗会话生命周期、并发取消控制与统一降级卡片渲染
  */
 
-import { escapeHtml, renderSvgIcon } from '../config.js?v=20261227_08';
-import { dom, isModalVisible } from '../state.js?v=20261227_08';
-import { downloadFile } from '../api.js?v=20261227_08';
+import { escapeHtml, renderSvgIcon } from '../config.js?v=20261227_09';
+import { dom, isModalVisible } from '../state.js?v=20261227_09';
+import { downloadFile } from '../api.js?v=20261227_09';
 
 export const previewSession = {
   id: 0,
@@ -40,6 +40,16 @@ export function cancelHeicPrefetch() {
 
 export function isPreviewSessionActive(sessionId) {
   return sessionId === previewSession.id && isModalVisible(dom.previewModal);
+}
+
+export function hasHigherModalOpen() {
+  return (
+    isModalVisible(dom.confirmModal) ||
+    isModalVisible(dom.shareModal) ||
+    isModalVisible(dom.renameModal) ||
+    isModalVisible(dom.moveModal) ||
+    isModalVisible(dom.mkdirModal)
+  );
 }
 
 export function renderPreviewFallback(file, iconType, title, desc, isError = false) {

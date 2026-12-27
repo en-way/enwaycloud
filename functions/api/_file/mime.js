@@ -116,7 +116,7 @@ const VALID_CONTENT_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:\s*;\s*
 export function inferContentType(key, httpMetadata = {}) {
   const fileName = key.split('/').pop() || '';
   const dotIdx = fileName.lastIndexOf('.');
-  if (dotIdx > 0) {
+  if (dotIdx >= 0) {
     const ext = fileName.slice(dotIdx + 1).toLowerCase();
     if (MIME_MAP[ext]) return MIME_MAP[ext];
   }

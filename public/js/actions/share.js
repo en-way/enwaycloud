@@ -3,9 +3,9 @@
  * 单文件免数据库 HMAC 下载直链生成弹窗控制（单一链接、打开即下载、多档有效期与一键复制）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_08';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261227_08';
-import { apiFetch, showToast } from '../api.js?v=20261227_08';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_09';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261227_09';
+import { apiFetch, showToast } from '../api.js?v=20261227_09';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
@@ -65,6 +65,15 @@ async function copyText(text, okMessage = '已复制到剪贴板') {
   if (copied) {
     showToast(okMessage, 'success', 2000);
   } else {
+    if (dom.shareUrlInput && dom.shareUrlInput.value) {
+      try {
+        dom.shareUrlInput.focus();
+        dom.shareUrlInput.select();
+        if (typeof dom.shareUrlInput.setSelectionRange === 'function') {
+          dom.shareUrlInput.setSelectionRange(0, dom.shareUrlInput.value.length);
+        }
+      } catch (_) {}
+    }
     showToast('复制失败，请手动选中复制', 'warning');
   }
 }

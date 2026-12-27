@@ -19,7 +19,7 @@ const revokedUrls = [];
 globalThis.URL = class MockURL extends globalThis.URL {};
 globalThis.URL.revokeObjectURL = u => revokedUrls.push(u);
 
-const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js?v=20261227_08');
+const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js?v=20261227_09');
 const { MIME_MAP } = await import('../functions/api/file.js');
 const {
   setTextCache,
@@ -31,7 +31,7 @@ const {
   clearTextCache,
   clearXlsxCache,
   clearHeicCache,
-} = await import('../public/js/cache.js?v=20261227_08');
+} = await import('../public/js/cache.js?v=20261227_09');
 
 describe('frontend config & MIME parity', () => {
   it('appends ?v= cache-busting query string to every VENDOR_URLS entry', () => {
@@ -88,8 +88,8 @@ describe('versioned preview LRU caches', () => {
 
 describe('PR #1 review regression tests', () => {
   it('does not rewrite failed child files when exactOnly folder placeholder moves', async () => {
-    const { state } = await import('../public/js/state.js?v=20261227_08');
-    const { optimisticMoveItems } = await import('../public/js/cache.js?v=20261227_08');
+    const { state } = await import('../public/js/state.js?v=20261227_09');
+    const { optimisticMoveItems } = await import('../public/js/cache.js?v=20261227_09');
     state.isVirtualTree = true;
     state.allObjects = [
       { key: 'docs/', size: 0, uploaded: null, etag: null },
@@ -108,7 +108,7 @@ describe('PR #1 review regression tests', () => {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     const JSZip = require('../public/vendor/jszip.min.js');
-    const { readZipEntryWithLimit } = await import('../public/js/preview.js?v=20261227_08');
+    const { readZipEntryWithLimit } = await import('../public/js/preview.js?v=20261227_09');
 
     const zip = new JSZip();
     zip.file('bomb.txt', new Uint8Array(512 * 1024), { compression: 'DEFLATE', compressionOptions: { level: 9 } });
@@ -130,7 +130,7 @@ describe('PR #1 review regression tests', () => {
   });
 
   it('sanitizes DOCX CSS using strict url() allowlist', async () => {
-    const { sanitizeDocxContainer } = await import('../public/js/preview.js?v=20261227_08');
+    const { sanitizeDocxContainer } = await import('../public/js/preview.js?v=20261227_09');
     const styleEl = {
       textContent: [
         "@import url('https://evil.com/a.css');",
@@ -165,7 +165,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('filters objects and folder keys case-insensitively with multi-term AND search', async () => {
-    const { filterObjectsByQuery } = await import('../public/js/ui.js?v=20261227_08');
+    const { filterObjectsByQuery } = await import('../public/js/ui.js?v=20261227_09');
     const items = [
       { key: 'docs/2026/Annual-Report.pdf' },
       { key: 'docs/2025/Annual-Report.pdf' },
@@ -185,7 +185,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('routes batch downloads to ZIP when folder selected or >= 3 files selected', async () => {
-    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js?v=20261227_08');
+    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js?v=20261227_09');
     assert.equal(MULTI_FILE_ZIP_THRESHOLD, 3);
     assert.equal(shouldUseZipForBatchDownload(['a.txt']), false);
     assert.equal(shouldUseZipForBatchDownload(['a.txt', 'b.txt']), false);
@@ -196,7 +196,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
 
   it('validates upload filenames and 1024-byte UTF-8 key limit', async () => {
     if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
-    const { validateUploadKey } = await import('../public/js/upload.js?v=20261227_08');
+    const { validateUploadKey } = await import('../public/js/upload.js?v=20261227_09');
     assert.deepEqual(validateUploadKey('docs/', 'report.pdf'), { ok: true, key: 'docs/report.pdf' });
     assert.equal(validateUploadKey('docs/', '').ok, false);
     assert.equal(validateUploadKey('docs/', '..').ok, false);
@@ -214,7 +214,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
       saveMultipartResumeEntry,
       loadMultipartResumeMap,
       removeMultipartResumeEntry,
-    } = await import('../public/js/upload.js?v=20261227_08');
+    } = await import('../public/js/upload.js?v=20261227_09');
 
     const fp = buildResumeFingerprint('video/demo.mp4', { size: 50_000_000, lastModified: 1700000000 });
     assert.equal(fp, 'video/demo.mp4|50000000|1700000000');
@@ -252,8 +252,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('cancels pending search debounce timer via clearSearchState', async () => {
-    const { state } = await import('../public/js/state.js?v=20261227_08');
-    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js?v=20261227_08');
+    const { state } = await import('../public/js/state.js?v=20261227_09');
+    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js?v=20261227_09');
     state.selectedKeys = new Set(['keep-me.txt']);
     setSearchQuery('pending-query');
     clearSearchState();
@@ -262,7 +262,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
     assert.equal(state.selectedKeys.has('keep-me.txt'), true);
   });
 
-  it('keeps identical ?v= cache-busting query string across index.html and all public ES module imports', async () => {
+  it('keeps identical ?v= cache-busting query string, valid file refs, VENDOR_URLS files, and DOM IDs', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -274,6 +274,13 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
       const vm = /\?v=([A-Za-z0-9_.-]+)$/.exec(url);
       assert.ok(vm, `missing ?v= on index.html asset: ${url}`);
       versions.add(vm[1]);
+      const localPath = path.join(repoRoot, 'public', url.split('?')[0]);
+      assert.ok(fs.existsSync(localPath), `missing index.html asset file: ${url}`);
+    }
+
+    for (const [name, url] of Object.entries(VENDOR_URLS)) {
+      const localPath = path.join(repoRoot, 'public', url.split('?')[0]);
+      assert.ok(fs.existsSync(localPath), `missing VENDOR_URLS file for ${name}: ${url}`);
     }
 
     function walk(dir) {
@@ -288,15 +295,151 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
     const jsFiles = [path.join(repoRoot, 'public/app.js'), ...walk(path.join(repoRoot, 'public/js'))];
     for (const f of jsFiles) {
       const src = fs.readFileSync(f, 'utf8');
-      for (const m of src.matchAll(/(?:from|import)\s+['"](\.\.?\/[^'"]+\.js(?:\?[^'"]*)?)['"]/g)) {
+      for (const m of src.matchAll(/(?:from\s+|import\s*\(\s*|^\s*import\s+)['"](\.\.?\/[^'"]+\.js(?:\?[^'"]*)?)['"]/gm)) {
         const spec = m[1];
         const vm = /\?v=([A-Za-z0-9_.-]+)$/.exec(spec);
         assert.ok(vm, `missing ?v= on ES module import in ${path.relative(repoRoot, f)}: ${spec}`);
         versions.add(vm[1]);
+        const target = path.resolve(path.dirname(f), spec.split('?')[0]);
+        assert.ok(fs.existsSync(target), `broken relative import in ${path.relative(repoRoot, f)}: ${spec}`);
       }
     }
 
     assert.equal(versions.size, 1, `expected single unified ?v= version, found: ${[...versions].join(', ')}`);
+
+    // Verify all static dom.* = $('id') references exist in index.html
+    const stateSrc = fs.readFileSync(path.join(repoRoot, 'public/js/state.js'), 'utf8');
+    const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
+    for (const m of stateSrc.matchAll(/\$\('([^']+)'\)/g)) {
+      assert.ok(htmlIds.has(m[1]), `state.js references missing HTML id: #${m[1]}`);
+    }
+  });
+
+  it('re-renders storage UI when virtualTreeVersion bumps even if object count and boundary keys match', async () => {
+    const { state, dom } = await import('../public/js/state.js?v=20261227_09');
+    const { updateStorageUI, bumpVirtualTreeVersion } = await import('../public/js/cache.js?v=20261227_09');
+
+    dom.storageBadge = { hidden: true };
+    dom.storageBarSegments = { innerHTML: '' };
+    dom.storageLegend = { innerHTML: '' };
+    dom.storageText = { textContent: '' };
+    dom.storageBarFill = { style: {}, classList: { toggle: () => {} } };
+
+    state.allObjects = [
+      { key: 'a.txt', size: 10 },
+      { key: 'mid.png', size: 100 },
+      { key: 'z.txt', size: 10 },
+    ];
+    updateStorageUI(120);
+    const firstSegments = dom.storageBarSegments.innerHTML;
+    assert.ok(firstSegments.includes('#34C759'), 'expected image category segment');
+
+    // Same length (3), same first/last key, same total bytes (120), different middle category (zip)
+    state.allObjects = [
+      { key: 'a.txt', size: 10 },
+      { key: 'mid.zip', size: 100 },
+      { key: 'z.txt', size: 10 },
+    ];
+    bumpVirtualTreeVersion();
+    updateStorageUI(120);
+    const secondSegments = dom.storageBarSegments.innerHTML;
+    assert.ok(secondSegments.includes('#FF9500'), 'expected archive category segment after version bump');
+    assert.notEqual(secondSegments, firstSegments);
+  });
+
+  it('handles single-URL share modal DOM generation, missing input guard, same-origin check, and TTL retry', async () => {
+    const { dom } = await import('../public/js/state.js?v=20261227_09');
+    const { openShareModal, closeShareModal } = await import('../public/js/actions/share.js?v=20261227_09');
+
+    const prevLocation = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    globalThis.location = { origin: 'https://drive.example.com' };
+
+    const makeEl = () => ({
+      hidden: true,
+      disabled: false,
+      value: '',
+      href: '#',
+      textContent: '',
+      innerHTML: '',
+      placeholder: '',
+      title: '',
+      attributes: new Map(),
+      classes: new Set(),
+      setAttribute(k, v) { this.attributes.set(k, v); },
+      classList: {
+        add(c) { this.owner.classes.add(c); },
+        remove(c) { this.owner.classes.delete(c); },
+        toggle(c, force) {
+          const on = force === undefined ? !this.owner.classes.has(c) : Boolean(force);
+          if (on) this.owner.classes.add(c); else this.owner.classes.delete(c);
+        },
+        contains(c) { return this.owner.classes.has(c); },
+      },
+      addEventListener() {},
+      querySelectorAll() { return []; },
+    });
+    const initEl = () => { const el = makeEl(); el.classList.owner = el; return el; };
+
+    dom.shareModal = initEl();
+    dom.shareFileIcon = initEl();
+    dom.shareFileName = initEl();
+    dom.shareFileMeta = initEl();
+    dom.shareTtlGroup = initEl();
+    dom.shareStatus = initEl();
+    dom.shareError = initEl();
+    dom.shareResults = initEl();
+    dom.shareUrlInput = initEl();
+    dom.btnCopyShareUrl = initEl();
+    dom.shareOpenLink = initEl();
+    dom.shareExpiryText = initEl();
+
+    try {
+      // 1. Same-origin valid share URL populates single input and open link
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        shareUrl: 'https://drive.example.com/s/valid-token',
+        expiresAt: '2026-12-28T00:00:00Z',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      openShareModal({ key: 'docs/a.pdf', size: 1234 });
+      await new Promise(r => setTimeout(r, 20));
+      assert.equal(dom.shareUrlInput.value, 'https://drive.example.com/s/valid-token');
+      assert.equal(dom.shareOpenLink.href, 'https://drive.example.com/s/valid-token');
+      assert.equal(dom.shareOpenLink.hidden, false);
+      assert.equal(dom.shareError.hidden, true);
+      closeShareModal();
+
+      // 2. Cross-origin URL is rejected
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        shareUrl: 'https://evil.example.com/s/valid-token',
+        expiresAt: '2026-12-28T00:00:00Z',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      openShareModal({ key: 'docs/a.pdf', size: 1234 });
+      await new Promise(r => setTimeout(r, 20));
+      assert.equal(dom.shareUrlInput.value, '');
+      assert.equal(dom.shareError.hidden, false);
+      assert.match(dom.shareError.textContent, /无效/);
+      closeShareModal();
+
+      // 3. Missing shareUrlInput triggers explicit version-mismatch error
+      const savedInput = dom.shareUrlInput;
+      dom.shareUrlInput = null;
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        shareUrl: 'https://drive.example.com/s/valid-token',
+        expiresAt: '2026-12-28T00:00:00Z',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      openShareModal({ key: 'docs/a.pdf', size: 1234 });
+      await new Promise(r => setTimeout(r, 20));
+      assert.equal(dom.shareError.hidden, false);
+      assert.match(dom.shareError.textContent, /刷新页面/);
+      dom.shareUrlInput = savedInput;
+      closeShareModal();
+    } finally {
+      globalThis.location = prevLocation;
+      globalThis.fetch = prevFetch;
+    }
   });
 });
 
