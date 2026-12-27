@@ -186,7 +186,13 @@ export function toBase64Url(bytes) {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+export const SHARE_MAX_TOKEN_LENGTH = 4096;
+
 export function fromBase64Url(str) {
+  if (typeof str !== 'string' || !str || !BASE64URL_RE.test(str) || str.length % 4 === 1) {
+    throw new Error('Invalid base64url string');
+  }
   const b64 = str.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(str.length / 4) * 4, '=');
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -242,6 +248,23 @@ function normalizeShareEtag(etag) {
 }
 
 /**
+ * 严格比对两个单个 ETag（禁用 * 通配符与逗号列表，用于分享链接版本绑定校验）
+ * @param {string|null} expectedEtag
+ * @param {string|null} currentEtag
+ * @returns {boolean}
+ */
+export function isExactEtagMatch(expectedEtag, currentEtag) {
+  if (typeof expectedEtag !== 'string' || typeof currentEtag !== 'string') return false;
+  const rawExpected = expectedEtag.trim();
+  const rawCurrent = currentEtag.trim();
+  if (!rawExpected || !rawCurrent || rawExpected === '*' || rawCurrent === '*') return false;
+  if (rawExpected.includes(',') || rawCurrent.includes(',')) return false;
+  const normExpected = normalizeShareEtag(rawExpected);
+  const normCurrent = normalizeShareEtag(rawCurrent);
+  return Boolean(normExpected && normCurrent && normExpected === normCurrent);
+}
+
+/**
  * 签发带过期时间与 ETag 绑定的单文件分享令牌（与登录会话域隔离）
  * @param {{ key: string, etag: string }} target
  * @param {object} env
@@ -249,34 +272,59 @@ function normalizeShareEtag(etag) {
  * @returns {Promise<{ token: string, exp: number }>}
  */
 export async function signShareToken({ key, etag }, env, ttlSeconds = SHARE_DEFAULT_TTL_SECONDS) {
-  const clampedTtl = Math.max(60, Math.min(SHARE_MAX_TTL_SECONDS, Math.floor(Number(ttlSeconds) || SHARE_DEFAULT_TTL_SECONDS)));
+  const numTtl = (ttlSeconds === undefined || ttlSeconds === null)
+    ? SHARE_DEFAULT_TTL_SECONDS
+    : Number(ttlSeconds);
+  const clampedTtl = Math.max(60, Math.min(SHARE_MAX_TTL_SECONDS, Math.floor(Number.isFinite(numTtl) ? numTtl : SHARE_DEFAULT_TTL_SECONDS)));
   const exp = Math.floor(Date.now() / 1000) + clampedTtl;
+  const normalizedEtag = normalizeShareEtag(etag);
+  if (!normalizedEtag || normalizedEtag === '*' || normalizedEtag.includes(',')) {
+    const err = new Error('无效的文件版本标识 (ETag)');
+    err.status = 400;
+    throw err;
+  }
   const payload = JSON.stringify({
     v: 1,
     p: 'share',
     k: key,
-    e: normalizeShareEtag(etag),
+    e: normalizedEtag,
     exp,
   });
   const payloadB64 = toBase64Url(encoder.encode(payload));
   const hmacKey = await getShareHmacKey(env);
   const sigBuffer = await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(payloadB64));
   const sigB64 = toBase64Url(new Uint8Array(sigBuffer));
-  return { token: `${payloadB64}.${sigB64}`, exp };
+  const token = `${payloadB64}.${sigB64}`;
+  if (token.length > SHARE_MAX_TOKEN_LENGTH) {
+    const err = new Error('文件路径过长，生成的分享令牌超出最大长度限制');
+    err.status = 400;
+    throw err;
+  }
+  return { token, exp };
 }
 
 /**
- * 校验单文件分享令牌（验签、域用途校验、过期校验与路径安全二次校验）
+ * 校验单文件分享令牌（验签、规范 Base64URL、域用途校验、过期校验与路径安全二次校验）
  * @param {string} token
  * @param {object} env
  * @returns {Promise<{ ok: true, payload: { key: string, etag: string, exp: number } } | { ok: false, reason: 'invalid' | 'expired' | 'config' }>}
  */
 export async function verifyShareToken(token, env) {
-  if (!token || typeof token !== 'string' || token.length > 2048) return { ok: false, reason: 'invalid' };
+  if (!token || typeof token !== 'string' || token.length > SHARE_MAX_TOKEN_LENGTH) {
+    return { ok: false, reason: 'invalid' };
+  }
   const parts = token.split('.');
   if (parts.length !== 2) return { ok: false, reason: 'invalid' };
   const [payloadB64, sigB64] = parts;
-  if (!payloadB64 || !sigB64) return { ok: false, reason: 'invalid' };
+  if (
+    !payloadB64
+    || !sigB64
+    || !BASE64URL_RE.test(payloadB64)
+    || !BASE64URL_RE.test(sigB64)
+    || sigB64.length !== 43
+  ) {
+    return { ok: false, reason: 'invalid' };
+  }
 
   let hmacKey;
   try {
@@ -287,6 +335,9 @@ export async function verifyShareToken(token, env) {
 
   try {
     const sigBytes = fromBase64Url(sigB64);
+    if (sigBytes.length !== 32 || toBase64Url(sigBytes) !== sigB64) {
+      return { ok: false, reason: 'invalid' };
+    }
     const valid = await crypto.subtle.verify(
       'HMAC',
       hmacKey,
@@ -295,7 +346,11 @@ export async function verifyShareToken(token, env) {
     );
     if (!valid) return { ok: false, reason: 'invalid' };
 
-    const payload = JSON.parse(decoder.decode(fromBase64Url(payloadB64)));
+    const payloadBytes = fromBase64Url(payloadB64);
+    if (toBase64Url(payloadBytes) !== payloadB64) {
+      return { ok: false, reason: 'invalid' };
+    }
+    const payload = JSON.parse(decoder.decode(payloadBytes));
     if (
       !payload
       || payload.v !== 1
@@ -303,6 +358,8 @@ export async function verifyShareToken(token, env) {
       || typeof payload.k !== 'string'
       || typeof payload.e !== 'string'
       || !payload.e
+      || payload.e === '*'
+      || payload.e.includes(',')
       || typeof payload.exp !== 'number'
       || !Number.isFinite(payload.exp)
     ) {

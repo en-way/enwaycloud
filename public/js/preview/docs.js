@@ -47,9 +47,14 @@ export async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
   const stageTip = dom.previewBody.querySelector('#preview-stage-tip');
 
   let resizeHandler = null;
+  let docxResizeObserver = null;
   let createdBlobUrls = [];
   setPreviewCleanup(() => {
     if (resizeHandler) window.removeEventListener('resize', resizeHandler);
+    if (docxResizeObserver) {
+      try { docxResizeObserver.disconnect(); } catch (_) {}
+      docxResizeObserver = null;
+    }
     for (const u of createdBlobUrls) {
       try { URL.revokeObjectURL(u); } catch (_) {}
     }
@@ -147,7 +152,6 @@ export async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
     const docxWrapper = shadowBodyBox.querySelector('.docx-wrapper');
     const firstSection = shadowBodyBox.querySelector('.docx-wrapper > section.docx');
     const naturalWidth = Math.max(320, firstSection?.offsetWidth || docxWrapper?.scrollWidth || 794);
-    const naturalHeight = docxWrapper?.scrollHeight || stage.scrollHeight || 0;
 
     let fitMode = true;
     let currentScale = 1;
@@ -168,11 +172,20 @@ export async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
       docxWrapper.style.transformOrigin = 'top left';
       docxWrapper.style.transform = `scale(${currentScale})`;
       stage.style.width = `${Math.ceil(naturalWidth * currentScale)}px`;
-      if (naturalHeight > 0) {
-        stage.style.height = `${Math.ceil(naturalHeight * currentScale)}px`;
+      const liveHeight = docxWrapper.scrollHeight || stage.scrollHeight || 0;
+      if (liveHeight > 0) {
+        stage.style.height = `${Math.ceil(liveHeight * currentScale)}px`;
       }
       zoomIndicator.textContent = `${Math.round(currentScale * 100)}%`;
       btnFit.textContent = (fitMode && fitScale < 0.99) ? '100%' : '适应';
+    }
+
+    if (docxWrapper && typeof ResizeObserver === 'function') {
+      docxResizeObserver = new ResizeObserver(() => {
+        if (!isPreviewSessionActive(sessionId)) return;
+        applyDocxScale();
+      });
+      docxResizeObserver.observe(docxWrapper);
     }
 
     btnZoomOut?.addEventListener('click', () => {

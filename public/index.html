@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261227_04" />
+  <link rel="stylesheet" href="/style.css?v=20261227_05" />
   <link rel="modulepreload" href="/js/config.js" />
   <link rel="modulepreload" href="/js/state.js" />
   <link rel="modulepreload" href="/js/api.js" />
@@ -796,8 +796,8 @@
       </div>
 
       <div class="share-section">
-        <label class="share-label">有效期</label>
-        <div id="share-ttl-group" class="share-ttl-group" role="group" aria-label="选择分享链接有效期">
+        <span id="share-ttl-label" class="share-label">有效期</span>
+        <div id="share-ttl-group" class="share-ttl-group" role="group" aria-labelledby="share-ttl-label">
           <button type="button" class="share-ttl-btn" data-share-ttl="3600" aria-pressed="false">1 小时</button>
           <button type="button" class="share-ttl-btn active" data-share-ttl="86400" aria-pressed="true">24 小时</button>
           <button type="button" class="share-ttl-btn" data-share-ttl="604800" aria-pressed="false">7 天</button>
@@ -805,17 +805,17 @@
         </div>
       </div>
 
-      <p id="share-status" class="share-status" hidden></p>
+      <p id="share-status" class="share-status" aria-live="polite" hidden></p>
       <p id="share-error" class="error-text" role="alert" hidden></p>
 
-      <div id="share-results" class="share-results">
+      <div id="share-results" class="share-results" aria-busy="false">
         <div class="share-section">
           <div class="share-label-row">
             <label for="share-page-input" class="share-label">分享页链接（推荐发给微信/好友）</label>
             <a id="share-open-link" class="share-open-link" href="#" target="_blank" rel="noopener noreferrer" hidden>在新标签页打开 ↗</a>
           </div>
           <div class="share-link-row">
-            <input type="text" id="share-page-input" class="input share-url-input" readonly placeholder="生成中..." />
+            <input type="text" id="share-page-input" class="input share-url-input" readonly placeholder="暂未生成" />
             <button type="button" id="btn-copy-share-url" class="btn btn-primary btn-sm share-copy-btn" disabled>复制</button>
           </div>
         </div>
@@ -823,7 +823,7 @@
         <div class="share-section">
           <label for="share-download-input" class="share-label">下载直链（适合浏览器/curl/下载器）</label>
           <div class="share-link-row">
-            <input type="text" id="share-download-input" class="input share-url-input" readonly placeholder="生成中..." />
+            <input type="text" id="share-download-input" class="input share-url-input" readonly placeholder="暂未生成" />
             <button type="button" id="btn-copy-download-url" class="btn btn-secondary btn-sm share-copy-btn" disabled>复制</button>
           </div>
         </div>
@@ -843,6 +843,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261227_04"></script>
+  <script type="module" src="/app.js?v=20261227_05"></script>
 </body>
 </html>

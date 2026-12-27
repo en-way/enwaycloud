@@ -818,7 +818,7 @@ function buildRowActionsHtml(isFolder) {
       <div class="row-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="preview" title="${isFolder ? '打开文件夹' : '预览'}">${ROW_ACTION_ICONS.preview}</button>
         <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
-        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
+        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
         <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>
@@ -938,7 +938,7 @@ function buildGridActionsHtml(isFolder) {
     <div class="grid-card-actions">
       <div class="grid-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
-        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
+        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
         <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>

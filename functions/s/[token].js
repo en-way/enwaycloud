@@ -10,7 +10,7 @@
 
 import {
   verifyShareToken,
-  isEtagMatch,
+  isExactEtagMatch,
   logStructured,
   toBase64Url,
 } from '../api/_utils.js';
@@ -25,6 +25,7 @@ const BASE_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
+  'X-Robots-Tag': 'noindex, nofollow',
   'Cache-Control': 'private, no-store',
 };
 
@@ -53,9 +54,46 @@ function makeNonce() {
 
 function buildContentDisposition(fileName, inline) {
   const safeAsciiName = String(fileName || 'file').replace(/[^\x20-\x7E]|["\\]/g, '_') || 'file';
-  const encodedFileName = encodeURIComponent(fileName || 'file').replace(/'/g, '%27');
+  const encodedFileName = encodeURIComponent(fileName || 'file').replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
   const mode = inline ? 'inline' : 'attachment';
   return `${mode}; filename="${safeAsciiName}"; filename*=UTF-8''${encodedFileName}`;
+}
+
+function parseByteRange(rangeHeader, totalSize) {
+  if (!rangeHeader) return { ok: true, none: true };
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+  if (!match) return { ok: false };
+  const [, startStr, endStr] = match;
+  if (!startStr && !endStr) return { ok: false };
+  if (totalSize <= 0) return { ok: false };
+
+  if (!startStr) {
+    const suffix = Number(endStr);
+    if (!Number.isInteger(suffix) || suffix <= 0) return { ok: false };
+    const length = Math.min(totalSize, suffix);
+    const offset = totalSize - length;
+    return { ok: true, none: false, offset, length, end: totalSize - 1 };
+  }
+
+  const start = Number(startStr);
+  if (!Number.isInteger(start) || start < 0 || start >= totalSize) return { ok: false };
+  const end = endStr ? Math.min(totalSize - 1, Number(endStr)) : (totalSize - 1);
+  if (!Number.isInteger(end) || end < start) return { ok: false };
+  return { ok: true, none: false, offset: start, length: end - start + 1, end };
+}
+
+function isIfRangeSatisfied(ifRangeHeader, currentEtag, uploadedDate) {
+  if (!ifRangeHeader) return true;
+  const val = String(ifRangeHeader).trim();
+  if (!val) return true;
+  if (val.startsWith('W/') || val.startsWith('"')) {
+    // RFC 9110 §13.1.5: If-Range 仅允许强 ETag 匹配
+    if (val.startsWith('W/')) return false;
+    return isExactEtagMatch(val, currentEtag);
+  }
+  const condMs = Date.parse(val);
+  if (Number.isNaN(condMs) || !uploadedDate) return false;
+  return Math.floor(uploadedDate.getTime() / 1000) <= Math.floor(condMs / 1000);
 }
 
 function renderHtmlPage({ title, bodyHtml, scriptText = '', status = 200 }) {
@@ -88,6 +126,7 @@ function renderHtmlPage({ title, bodyHtml, scriptText = '', status = 200 }) {
     body {
       margin: 0;
       min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -97,6 +136,9 @@ function renderHtmlPage({ title, bodyHtml, scriptText = '', status = 200 }) {
       background: radial-gradient(circle at 20% 20%, #e0ecff 0%, transparent 45%),
                   radial-gradient(circle at 80% 80%, #f3e8ff 0%, transparent 42%),
                   var(--bg);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .btn { transition: none !important; }
     }
     .card {
       width: 100%;
@@ -269,9 +311,39 @@ export async function onRequest(context) {
   const dotIdx = fileName.lastIndexOf('.');
   const extLabel = dotIdx > 0 ? fileName.slice(dotIdx + 1).toUpperCase().slice(0, 6) : 'FILE';
 
-  // 直链下载或 HEAD 探测
-  if (wantDownload || method === 'HEAD') {
+  // HEAD /s/<token>（无 ?dl=1）与 GET 保持一致，返回 HTML 响应头（无正文）
+  if (method === 'HEAD' && !wantDownload) {
+    try {
+      const obj = await env.R2_BUCKET.head(key);
+      if (!obj) {
+        return new Response(null, { status: 404, headers: { ...BASE_SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
+      }
+      const currentEtag = obj.httpEtag || obj.etag || '';
+      if (!isExactEtagMatch(expectedEtag, currentEtag)) {
+        return new Response(null, { status: 410, headers: { ...BASE_SECURITY_HEADERS, 'Content-Type': 'text/html; charset=utf-8' } });
+      }
+      return new Response(null, {
+        status: 200,
+        headers: {
+          ...BASE_SECURITY_HEADERS,
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        },
+      });
+    } catch (err) {
+      logStructured('error', 'share.page_head_failed', {
+        requestId,
+        key,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return new Response(null, { status: 500, headers: BASE_SECURITY_HEADERS });
+    }
+  }
+
+  // 直链下载或 HEAD /s/<token>?dl=1 探测
+  if (wantDownload) {
     const rangeHeader = request.headers.get('Range');
+    const ifRangeHeader = request.headers.get('If-Range');
     try {
       if (method === 'HEAD') {
         const obj = await env.R2_BUCKET.head(key);
@@ -279,16 +351,16 @@ export async function onRequest(context) {
           return new Response(null, { status: 404, headers: BASE_SECURITY_HEADERS });
         }
         const currentEtag = obj.httpEtag || obj.etag || '';
-        if (!isEtagMatch(expectedEtag, currentEtag)) {
+        if (!isExactEtagMatch(expectedEtag, currentEtag)) {
           return new Response(null, { status: 410, headers: BASE_SECURITY_HEADERS });
         }
+        const totalSize = obj.size ?? 0;
         const contentType = inferContentType(key, obj.httpMetadata || {});
         const baseMime = contentType.split(';')[0].trim().toLowerCase();
         const allowInline = wantInline && !DANGEROUS_MIME_TYPES.has(baseMime) && isSafeInlinePreviewMime(contentType);
         const headers = new Headers({
           ...BASE_SECURITY_HEADERS,
           'Content-Type': contentType,
-          'Content-Length': String(obj.size ?? 0),
           'ETag': currentEtag,
           'Accept-Ranges': 'bytes',
           'Content-Security-Policy': "default-src 'none'; sandbox",
@@ -297,17 +369,61 @@ export async function onRequest(context) {
         if (obj.uploaded) {
           headers.set('Last-Modified', obj.uploaded.toUTCString());
         }
+        const useRange = Boolean(rangeHeader) && isIfRangeSatisfied(ifRangeHeader, currentEtag, obj.uploaded);
+        if (useRange) {
+          const parsed = parseByteRange(rangeHeader, totalSize);
+          if (!parsed.ok) {
+            return new Response(null, {
+              status: 416,
+              headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': `bytes */${totalSize}` },
+            });
+          }
+          if (!parsed.none) {
+            headers.set('Content-Range', `bytes ${parsed.offset}-${parsed.end}/${totalSize}`);
+            headers.set('Content-Length', String(parsed.length));
+            return new Response(null, { status: 206, headers });
+          }
+        }
+        headers.set('Content-Length', String(totalSize));
         return new Response(null, { status: 200, headers });
       }
 
+      // 若携带 If-Range 或 Range，先校验元数据以保证覆盖返回 410、If-Range 不匹配降级 200、无效 Range 返回 416
+      let useRange = Boolean(rangeHeader);
+      let precheckedSize = null;
+      if (rangeHeader || ifRangeHeader) {
+        const meta = await env.R2_BUCKET.head(key);
+        if (!meta) {
+          return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。');
+        }
+        const metaEtag = meta.httpEtag || meta.etag || '';
+        if (!isExactEtagMatch(expectedEtag, metaEtag)) {
+          return renderErrorPage(410, '分享链接已失效', '该文件已被覆盖更新，为防错发旧链接已自动作废，请联系分享者重新生成。');
+        }
+        precheckedSize = meta.size ?? 0;
+        if (rangeHeader) {
+          if (!isIfRangeSatisfied(ifRangeHeader, metaEtag, meta.uploaded)) {
+            useRange = false;
+          } else {
+            const parsed = parseByteRange(rangeHeader, precheckedSize);
+            if (!parsed.ok) {
+              return new Response('Range Not Satisfiable', {
+                status: 416,
+                headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': `bytes */${precheckedSize}` },
+              });
+            }
+          }
+        }
+      }
+
       const obj = await env.R2_BUCKET.get(key, {
-        range: rangeHeader ? request.headers : undefined,
+        range: useRange ? request.headers : undefined,
       });
       if (!obj) {
         return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。');
       }
       const currentEtag = obj.httpEtag || obj.etag || '';
-      if (!isEtagMatch(expectedEtag, currentEtag)) {
+      if (!isExactEtagMatch(expectedEtag, currentEtag)) {
         if (obj.body && typeof obj.body.cancel === 'function') {
           try { await obj.body.cancel(); } catch (_) {}
         }
@@ -330,20 +446,34 @@ export async function onRequest(context) {
         headers.set('Last-Modified', obj.uploaded.toUTCString());
       }
 
-      if (rangeHeader && obj.range) {
-        const offset = obj.range.offset ?? 0;
-        const length = obj.range.length ?? obj.size;
+      const totalSize = obj.size ?? 0;
+      if (useRange && obj.range) {
+        const offset = typeof obj.range.suffix === 'number'
+          ? Math.max(0, totalSize - obj.range.suffix)
+          : (obj.range.offset ?? 0);
+        const length = typeof obj.range.suffix === 'number'
+          ? Math.min(totalSize, obj.range.suffix)
+          : (obj.range.length ?? Math.max(0, totalSize - offset));
+        if (totalSize === 0 || length <= 0 || offset >= totalSize) {
+          if (obj.body && typeof obj.body.cancel === 'function') {
+            try { await obj.body.cancel(); } catch (_) {}
+          }
+          return new Response('Range Not Satisfiable', {
+            status: 416,
+            headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': `bytes */${totalSize}` },
+          });
+        }
         const end = offset + length - 1;
-        headers.set('Content-Range', `bytes ${offset}-${end}/${obj.size}`);
+        headers.set('Content-Range', `bytes ${offset}-${end}/${totalSize}`);
         headers.set('Content-Length', String(length));
         return new Response(obj.body, { status: 206, headers });
       }
 
-      headers.set('Content-Length', String(obj.size ?? 0));
+      headers.set('Content-Length', String(totalSize));
       return new Response(obj.body, { status: 200, headers });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      if (/range/i.test(msg)) {
+      if (rangeHeader && !(err instanceof RangeError) && /\b(range|unsatisfiable)\b/i.test(msg)) {
         return new Response('Range Not Satisfiable', {
           status: 416,
           headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': 'bytes */*' },
@@ -361,7 +491,7 @@ export async function onRequest(context) {
       return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。');
     }
     const currentEtag = obj.httpEtag || obj.etag || '';
-    if (!isEtagMatch(expectedEtag, currentEtag)) {
+    if (!isExactEtagMatch(expectedEtag, currentEtag)) {
       return renderErrorPage(410, '分享链接已失效', '该文件已被覆盖更新，为防错发旧链接已自动作废，请联系分享者重新生成。');
     }
 
@@ -379,7 +509,7 @@ export async function onRequest(context) {
           var iso = el.getAttribute('data-iso');
           var d = iso ? new Date(iso) : null;
           if (d && !isNaN(d.getTime())) {
-            el.textContent = d.toLocaleString(undefined, {
+            el.textContent = d.toLocaleString('zh-CN', {
               year: 'numeric', month: '2-digit', day: '2-digit',
               hour: '2-digit', minute: '2-digit'
             });
@@ -387,28 +517,41 @@ export async function onRequest(context) {
         }
         var copyBtn = document.getElementById('btn-copy-dl');
         var toast = document.getElementById('copy-toast');
+        var toastTimer = null;
         if (copyBtn) {
           copyBtn.addEventListener('click', function () {
             var fullUrl = new URL(copyBtn.getAttribute('data-href'), location.origin).toString();
             function done(ok) {
               if (!toast) return;
+              if (toastTimer) clearTimeout(toastTimer);
               toast.textContent = ok ? '已复制下载直链' : '复制失败，请长按下载按钮复制链接';
-              setTimeout(function () { toast.textContent = ''; }, 2400);
+              toastTimer = setTimeout(function () { toast.textContent = ''; toastTimer = null; }, 2400);
             }
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(fullUrl).then(function () { done(true); }, function () { done(false); });
-            } else {
+            function fallbackCopy() {
+              var ta = null;
               try {
-                var ta = document.createElement('textarea');
+                ta = document.createElement('textarea');
                 ta.value = fullUrl;
                 ta.setAttribute('readonly', '');
-                ta.style.cssText = 'position:fixed;opacity:0;';
+                ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
                 document.body.appendChild(ta);
+                ta.focus();
                 ta.select();
-                var ok = document.execCommand('copy');
-                document.body.removeChild(ta);
-                done(ok);
-              } catch (_) { done(false); }
+                if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(0, fullUrl.length);
+                return Boolean(document.execCommand('copy'));
+              } catch (_) {
+                return false;
+              } finally {
+                if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+              }
+            }
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(fullUrl).then(
+                function () { done(true); },
+                function () { done(fallbackCopy()); }
+              );
+            } else {
+              done(fallbackCopy());
             }
           });
         }

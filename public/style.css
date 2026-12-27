@@ -2051,6 +2051,10 @@ body.has-selection .fab-add {
   z-index: 860;
 }
 
+#login-modal {
+  z-index: 950;
+}
+
 .modal-overlay.is-closing {
   pointer-events: none;
   animation: fadeOut 0.16s ease forwards;
@@ -3116,13 +3120,21 @@ body.has-selection .fab-add {
     display: none;
   }
 
+  .breadcrumb-container {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
   .toolbar-actions {
+    width: 100%;
     gap: 6px;
     flex-shrink: 0;
   }
 
   .search-box {
-    width: 148px;
+    flex: 1;
+    min-width: 0;
+    width: auto;
   }
 
   .search-input {
@@ -3284,9 +3296,15 @@ body.has-selection .fab-add {
     margin: -6px auto 14px;
   }
 
-  .modal-overlay:not(#login-modal):not(#preview-modal) .modal-actions {
+  .modal-overlay:not(#login-modal):not(#preview-modal):not(#share-modal) .modal-actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  #share-modal .modal-actions {
+    display: grid;
+    grid-template-columns: 1fr;
     gap: 10px;
   }
 
@@ -3541,6 +3559,8 @@ body.has-selection .fab-add {
 /* ─── 单文件分享下载链接弹窗 ─────────────────────────────────────────────────── */
 .share-modal-box {
   max-width: 480px;
+  max-height: 90dvh;
+  overflow-y: auto;
   text-align: left;
 }
 

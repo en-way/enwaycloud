@@ -298,7 +298,7 @@ export async function handleMove(request, env, context) {
           const objBody = (srcObj.size === 0 || !srcObj.body) ? '' : srcObj.body;
           const nextContentType = toKey.endsWith('/')
             ? 'application/x-directory'
-            : inferContentType(toKey);
+            : inferContentType(toKey, srcObj.httpMetadata || {});
           const putOptions = {
             httpMetadata: { ...(srcObj.httpMetadata || {}), contentType: nextContentType },
             customMetadata: srcObj.customMetadata,

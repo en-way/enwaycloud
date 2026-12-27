@@ -247,7 +247,7 @@ dom.btnBatchDelete?.addEventListener('click', deleteSelected);
 dom.btnSelectionClear?.addEventListener('click', clearSelection);
 
 // ─── 文件与文件夹重命名系统 ──────────────────────────────────────────────────
-const MOVE_BATCH_SIZE = 12; // 12 × 3 + 1 = 37，留足余量低于 Cloudflare Workers Free 50 子请求上限
+const MOVE_BATCH_SIZE = 8; // 8 × 3 + 1 = 25 次 R2 操作，为边缘缓存清理预留充足预算（低于 Free 50 子请求上限）
 
 async function executeChunkedMove(items, defaultError = '移动失败') {
   const allResults = [];

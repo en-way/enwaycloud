@@ -154,7 +154,7 @@ async function handleGet(request, env, context) {
     }
 
     const safeAsciiName = fileName.replace(/[^\x20-\x7E]|["\\]/g, '_') || 'file';
-    const encodedFileName = encodeURIComponent(fileName).replace(/'/g, '%27');
+    const encodedFileName = encodeURIComponent(fileName).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
     if (forceDownload || isDangerousMime) {
       // 对下载或高危可执行文件（HTML/SVG/XML/JS）强制 attachment，杜绝同源 XSS
       headers.set(
@@ -168,12 +168,29 @@ async function handleGet(request, env, context) {
       );
     }
 
-    // 4. 处理 Range 206 Partial Content
+    // 4. 处理 Range 206 Partial Content（防止 0 字节文件产生 bytes 0--1/0）
     if (rangeHeader && object.range) {
-      const offset = object.range.offset ?? 0;
-      const length = object.range.length ?? object.size;
+      const totalSize = object.size ?? 0;
+      const offset = typeof object.range.suffix === 'number'
+        ? Math.max(0, totalSize - object.range.suffix)
+        : (object.range.offset ?? 0);
+      const length = typeof object.range.suffix === 'number'
+        ? Math.min(totalSize, object.range.suffix)
+        : (object.range.length ?? Math.max(0, totalSize - offset));
+      if (totalSize === 0 || length <= 0 || offset >= totalSize) {
+        if (object.body && typeof object.body.cancel === 'function') {
+          try { await object.body.cancel(); } catch (_) {}
+        }
+        return new Response('Range Not Satisfiable', {
+          status: 416,
+          headers: {
+            'Content-Range': `bytes */${totalSize}`,
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      }
       const end = offset + length - 1;
-      headers.set('Content-Range', `bytes ${offset}-${end}/${object.size}`);
+      headers.set('Content-Range', `bytes ${offset}-${end}/${totalSize}`);
       headers.set('Content-Length', length.toString());
 
       return new Response(object.body, { status: 206, headers });

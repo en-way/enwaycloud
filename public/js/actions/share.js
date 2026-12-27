@@ -19,6 +19,18 @@ const DEFAULT_SHARE_TTL = 86400;
 let activeShareFile = null;
 let selectedTtl = DEFAULT_SHARE_TTL;
 let shareRequestSeq = 0;
+let activeShareAbortController = null;
+
+function validateSameOriginShareUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
+  try {
+    const parsed = new URL(rawUrl, location.origin);
+    if (parsed.origin !== location.origin || !parsed.pathname.startsWith('/s/')) return '';
+    return parsed.toString();
+  } catch (_) {
+    return '';
+  }
+}
 
 async function copyText(text, okMessage = '已复制到剪贴板') {
   if (!text) return;
@@ -31,16 +43,23 @@ async function copyText(text, okMessage = '已复制到剪贴板') {
   } catch (_) {}
 
   if (!copied) {
+    let ta = null;
     try {
-      const ta = document.createElement('textarea');
+      ta = document.createElement('textarea');
       ta.value = text;
       ta.setAttribute('readonly', '');
-      ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
       document.body.appendChild(ta);
+      ta.focus();
       ta.select();
-      copied = document.execCommand('copy');
-      document.body.removeChild(ta);
-    } catch (_) {}
+      if (typeof ta.setSelectionRange === 'function') {
+        ta.setSelectionRange(0, text.length);
+      }
+      copied = Boolean(document.execCommand('copy'));
+    } catch (_) {
+    } finally {
+      if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
+    }
   }
 
   if (copied) {
@@ -71,6 +90,25 @@ function syncTtlButtons() {
   });
 }
 
+function clearShareOutputFields(placeholderText = '暂未生成') {
+  if (dom.sharePageInput) {
+    dom.sharePageInput.value = '';
+    dom.sharePageInput.placeholder = placeholderText;
+  }
+  if (dom.shareDownloadInput) {
+    dom.shareDownloadInput.value = '';
+    dom.shareDownloadInput.placeholder = placeholderText;
+  }
+  if (dom.shareOpenLink) {
+    dom.shareOpenLink.href = '#';
+    dom.shareOpenLink.hidden = true;
+  }
+  if (dom.shareExpiryText) {
+    dom.shareExpiryText.textContent = '';
+    dom.shareExpiryText.hidden = true;
+  }
+}
+
 function setShareBusy(busy) {
   if (dom.shareStatus) {
     dom.shareStatus.hidden = !busy;
@@ -78,47 +116,60 @@ function setShareBusy(busy) {
   }
   if (dom.shareResults) {
     dom.shareResults.classList.toggle('is-loading', busy);
+    dom.shareResults.setAttribute('aria-busy', String(busy));
   }
   if (dom.btnCopyShareUrl) dom.btnCopyShareUrl.disabled = busy || !dom.sharePageInput?.value;
   if (dom.btnCopyDownloadUrl) dom.btnCopyDownloadUrl.disabled = busy || !dom.shareDownloadInput?.value;
 }
 
 async function generateShareLink(file, ttlSeconds) {
+  if (activeShareAbortController) {
+    try { activeShareAbortController.abort(); } catch (_) {}
+  }
+  const abortController = new AbortController();
+  activeShareAbortController = abortController;
   const seq = ++shareRequestSeq;
+
   if (dom.shareError) {
     dom.shareError.hidden = true;
     dom.shareError.textContent = '';
   }
+  clearShareOutputFields('生成中...');
   setShareBusy(true);
 
   try {
     const res = await apiFetch(API.share, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: abortController.signal,
       body: JSON.stringify({
         key: file.key,
         ttlSeconds,
       }),
     });
-    if (seq !== shareRequestSeq) return;
+    if (seq !== shareRequestSeq || abortController.signal.aborted) return;
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.shareUrl) {
       throw new Error(data.error || data.message || `HTTP ${res.status}`);
     }
 
-    const isSafeShareUrl = typeof data.shareUrl === 'string' && (
-      data.shareUrl.startsWith('/s/')
-      || /^https?:\/\//i.test(data.shareUrl)
-    );
-    if (!isSafeShareUrl) {
+    const safeShareUrl = validateSameOriginShareUrl(data.shareUrl);
+    const safeDownloadUrl = validateSameOriginShareUrl(data.downloadUrl || `${data.shareUrl}?dl=1`);
+    if (!safeShareUrl || !safeDownloadUrl) {
       throw new Error('服务端返回了无效的分享链接格式');
     }
 
-    if (dom.sharePageInput) dom.sharePageInput.value = data.shareUrl;
-    if (dom.shareDownloadInput) dom.shareDownloadInput.value = data.downloadUrl || `${data.shareUrl}?dl=1`;
+    if (dom.sharePageInput) {
+      dom.sharePageInput.value = safeShareUrl;
+      dom.sharePageInput.placeholder = '暂未生成';
+    }
+    if (dom.shareDownloadInput) {
+      dom.shareDownloadInput.value = safeDownloadUrl;
+      dom.shareDownloadInput.placeholder = '暂未生成';
+    }
     if (dom.shareOpenLink) {
-      dom.shareOpenLink.href = data.shareUrl;
+      dom.shareOpenLink.href = safeShareUrl;
       dom.shareOpenLink.hidden = false;
     }
     if (dom.shareExpiryText) {
@@ -126,16 +177,16 @@ async function generateShareLink(file, ttlSeconds) {
       dom.shareExpiryText.hidden = false;
     }
   } catch (err) {
-    if (seq !== shareRequestSeq) return;
-    if (dom.sharePageInput) dom.sharePageInput.value = '';
-    if (dom.shareDownloadInput) dom.shareDownloadInput.value = '';
-    if (dom.shareOpenLink) dom.shareOpenLink.hidden = true;
-    if (dom.shareExpiryText) dom.shareExpiryText.hidden = true;
+    if (seq !== shareRequestSeq || err?.name === 'AbortError') return;
+    clearShareOutputFields('暂未生成');
     if (dom.shareError) {
       dom.shareError.textContent = err?.message || '生成分享链接失败，请重试';
       dom.shareError.hidden = false;
     }
   } finally {
+    if (activeShareAbortController === abortController) {
+      activeShareAbortController = null;
+    }
     if (seq === shareRequestSeq) {
       setShareBusy(false);
     }
@@ -150,19 +201,18 @@ export function openShareModal(file) {
   activeShareFile = file;
   selectedTtl = DEFAULT_SHARE_TTL;
 
+  const fileName = getFileName(file.key);
   if (dom.shareFileIcon) {
     dom.shareFileIcon.innerHTML = renderFileBadge(getFileType(file.key), 'sm');
   }
   if (dom.shareFileName) {
-    dom.shareFileName.textContent = getFileName(file.key);
+    dom.shareFileName.textContent = fileName;
+    dom.shareFileName.title = fileName;
   }
   if (dom.shareFileMeta) {
     dom.shareFileMeta.textContent = formatSize(file.size);
   }
-  if (dom.sharePageInput) dom.sharePageInput.value = '';
-  if (dom.shareDownloadInput) dom.shareDownloadInput.value = '';
-  if (dom.shareOpenLink) dom.shareOpenLink.hidden = true;
-  if (dom.shareExpiryText) dom.shareExpiryText.hidden = true;
+  clearShareOutputFields('生成中...');
   if (dom.shareError) dom.shareError.hidden = true;
 
   syncTtlButtons();
@@ -172,7 +222,12 @@ export function openShareModal(file) {
 
 export function closeShareModal() {
   shareRequestSeq++;
+  if (activeShareAbortController) {
+    try { activeShareAbortController.abort(); } catch (_) {}
+    activeShareAbortController = null;
+  }
   activeShareFile = null;
+  setShareBusy(false);
   closeOverlayModal(dom.shareModal);
 }
 

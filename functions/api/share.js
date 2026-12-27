@@ -18,7 +18,42 @@ import {
 
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB
 const MIN_TTL_SECONDS = 60;
-const bodyEncoder = new TextEncoder();
+const bodyDecoder = new TextDecoder();
+
+async function readTextWithLimit(request, maxBytes) {
+  if (!request.body || typeof request.body.getReader !== 'function') {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      return { ok: false, reason: 'too_large' };
+    }
+    return { ok: true, text };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        try { await reader.cancel(); } catch (_) {}
+        return { ok: false, reason: 'too_large' };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch (_) {}
+  }
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, text: bodyDecoder.decode(merged) };
+}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -33,6 +68,11 @@ export async function onRequest(context) {
     return jsonResponse({ error: 'R2_BUCKET 绑定未配置' }, 500);
   }
 
+  const allowPublic = String(env.ALLOW_PUBLIC_ACCESS || '').trim().toLowerCase() === 'true';
+  if (!env.DRIVE_PASSWORD && allowPublic) {
+    return jsonResponse({ error: '免密公开模式下已禁用分享链接签发' }, 403);
+  }
+
   if (!env.DRIVE_PASSWORD && !env.SESSION_SECRET) {
     return jsonResponse({ error: '未配置签名密钥（DRIVE_PASSWORD 或 SESSION_SECRET），无法生成分享链接' }, 503);
   }
@@ -44,11 +84,11 @@ export async function onRequest(context) {
 
   let body = null;
   try {
-    const text = await request.text();
-    if (bodyEncoder.encode(text).byteLength > MAX_JSON_BODY_BYTES) {
+    const readRes = await readTextWithLimit(request, MAX_JSON_BODY_BYTES);
+    if (!readRes.ok) {
       return jsonResponse({ error: '请求体过大' }, 413);
     }
-    body = JSON.parse(text);
+    body = JSON.parse(readRes.text);
   } catch (_) {
     return jsonResponse({ error: '请求体必须为有效 JSON' }, 400);
   }
@@ -114,6 +154,9 @@ export async function onRequest(context) {
       downloadUrl: `${origin}${downloadPath}`,
     });
   } catch (err) {
+    if (err && err.status === 400) {
+      return jsonResponse({ error: err.message || '分享参数无效' }, 400);
+    }
     logStructured('error', 'share.create_failed', {
       requestId,
       key,

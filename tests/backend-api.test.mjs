@@ -445,4 +445,42 @@ describe('files.js & file.js data safety and Range cache', () => {
     assert.equal(compRes.status, 404);
     assert.equal((await compRes.json()).code, 'NO_SUCH_UPLOAD');
   });
+
+  it('preserves httpMetadata.contentType when moving extensionless files and caps purgeEdgeCache deletes', async () => {
+    const bucket = createMemoryBucket();
+    await bucket.put('blob-a', 'PDFDATA', { httpMetadata: { contentType: 'application/pdf' } });
+    const moveReq = new Request('https://drive.example.com/api/file?action=move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ from: 'blob-a', to: 'blob-b' }] }),
+    });
+    const ctx = makeContext(moveReq, { R2_BUCKET: bucket });
+    const moveRes = await fileOnRequest(ctx);
+    await ctx.flush();
+    assert.equal(moveRes.status, 200);
+    const moved = await bucket.head('blob-b');
+    assert.equal(moved.httpMetadata?.contentType, 'application/pdf');
+
+    // Verify purgeEdgeCache caps file-URL deletes while keeping ?all=1 and parent directory purges
+    const deletedUrls = [];
+    const origDelete = cache.delete.bind(cache);
+    cache.delete = async req => {
+      deletedUrls.push(req.url);
+      return origDelete(req);
+    };
+    const manyKeys = Array.from({ length: 40 }, (_, i) => `dir/item-${i}.txt`);
+    const delReq = new Request('https://drive.example.com/api/file?action=batchDelete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: manyKeys }),
+    });
+    const delCtx = makeContext(delReq, { R2_BUCKET: bucket });
+    const delRes = await fileOnRequest(delCtx);
+    await delCtx.flush();
+    assert.equal(delRes.status, 200);
+    assert.ok(deletedUrls.some(u => u.endsWith('/api/files?all=1')));
+    assert.ok(deletedUrls.some(u => u.includes('/api/files?prefix=dir%2F')));
+    const fileDeletes = deletedUrls.filter(u => u.includes('/api/file?key='));
+    assert.ok(fileDeletes.length <= 16, `expected <= 16 file cache deletes, got ${fileDeletes.length}`);
+  });
 });

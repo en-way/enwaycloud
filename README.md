@@ -28,9 +28,12 @@
 │   │   ├── api.js                 # 同源 Cookie fetch、下载、Toast 与确认弹窗
 │   │   ├── cache.js               # localStorage 虚拟树/目录缓存、版本化预览 LRU、乐观更新
 │   │   ├── ui.js                  # 侧边栏、分类筛选、排序菜单、列表/网格渲染
-│   │   ├── upload.js              # 上传队列、普通上传与 10 MB 并发分块上传
-│   │   ├── actions.js             # 新建目录、批量删除、移动/重命名、ZIP 打包与移动弹窗
-│   │   └── preview.js             # 多格式预览引擎与 DOCX/ZIP 安全护栏
+│   │   ├── upload.js              # 上传队列、普通上传与 10 MB 并发分块上传（含断点续传）
+│   │   ├── vendor-loader.js       # 自托管第三方库按需动态加载器
+│   │   ├── actions.js             # 新建目录、批量删除、移动/重命名与移动弹窗
+│   │   ├── actions/               # mobile.js / share.js / zip.js
+│   │   ├── preview.js             # 预览弹窗主协调器
+│   │   └── preview/               # docs.js / image.js / pdf.js / security.js / session.js
 │   └── vendor/                    # 自托管第三方前端库（配 1 年 immutable 缓存，统一带 ?v=）
 │       ├── docx-preview.min.js
 │       ├── heic-to.min.js         # WASM HEIC 解码器
@@ -38,15 +41,20 @@
 │       ├── xlsx.full.min.js       # SheetJS v0.20.3
 │       └── pdfjs/                 # PDF.js v3.11.174 (pdf.min.js + pdf.worker.min.js)
 ├── functions/
+│   ├── s/
+│   │   └── [token].js             # 公开只读分享落地页与 ?dl=1 Range 直链下载（独立安全头）
 │   └── api/
 │       ├── _middleware.js         # 全局鉴权、Fail-Closed、CSRF、CORS、安全响应头与 X-Request-Id
-│       ├── _utils.js              # 严格 Key 校验、HMAC 会话、Cookie、ETag 与结构化 JSON 日志
+│       ├── _utils.js              # 严格 Key 校验、域隔离 HMAC 会话/分享签名、Cookie、ETag 与结构化日志
 │       ├── auth.js                # GET/POST/DELETE /api/auth（零 R2 开销，IPv6 /64 限流）
 │       ├── files.js               # GET /api/files（全盘虚拟树/递归/单目录 + Edge Cache）
-│       └── file.js                # /api/file CRUD、Range 缓存、分块上传、batchDelete 与 move
+│       ├── file.js                # /api/file CRUD、Range 缓存与主路由分发
+│       ├── share.js               # POST /api/share 单文件 HMAC 分享链接签发（受鉴权保护）
+│       └── _file/                 # batch.js / common.js / mime.js / multipart.js
 ├── tests/
 │   ├── backend-api.test.mjs       # 零依赖 node:test 后端单元/安全测试
-│   └── frontend-logic.test.mjs    # 零依赖 node:test 前端配置与缓存测试
+│   ├── frontend-logic.test.mjs    # 零依赖 node:test 前端配置与缓存测试
+│   └── share-links.test.mjs       # 零依赖 node:test 分享链接签发、验签与下载端点测试
 ├── wrangler.toml                  # Pages + R2 绑定配置（预览桶已隔离为 enwaycloud-preview）
 └── README.md
 ```
@@ -60,9 +68,9 @@
 | 名称 | 类型 | 必填 | 默认行为 | 说明 |
 | --- | --- | :---: | --- | --- |
 | `R2_BUCKET` | R2 绑定 | 是 | — | 存储桶绑定名称（生产：`enwaycloud`；预览：`enwaycloud-preview`） |
-| `DRIVE_PASSWORD` | Secret | 否* | 空（触发 `503`） | 访问密码。*若未设置且 `ALLOW_PUBLIC_ACCESS !== 'true'`，所有 `/api/*` 返回 `503 Fail-Closed` |
-| `SESSION_SECRET` | Secret | 推荐 | 仅用密码派生 | 独立高熵随机串，与 `DRIVE_PASSWORD` 共同派生 HMAC-SHA256 会话签名密钥 |
-| `ALLOW_PUBLIC_ACCESS` | Var | 否 | 关闭 | 仅当 `DRIVE_PASSWORD` 为空且显式设为 `'true'` 时才允许公开免密访问 |
+| `DRIVE_PASSWORD` | Secret | 否* | 空（触发 `503`） | 访问密码。*若未设置且 `ALLOW_PUBLIC_ACCESS !== 'true'`，所有 `/api/*` 返回 `503 Fail-Closed`；轮换会同步失效所有会话与已签发分享链接 |
+| `SESSION_SECRET` | Secret | 推荐 | 仅用密码派生 | 独立高熵随机串，与 `DRIVE_PASSWORD` 共同域隔离派生登录会话与分享链接 HMAC-SHA256 密钥；轮换会全局失效现有会话与分享链接 |
+| `ALLOW_PUBLIC_ACCESS` | Var | 否 | 关闭 | 仅当 `DRIVE_PASSWORD` 为空且显式设为 `'true'` 时才允许公开免密访问（该模式下禁用 `POST /api/share`） |
 | `ALLOWED_ORIGIN` | Var | 否 | 仅同源 | 跨域白名单 Origin（仅支持单一精确 Origin，如 `https://drive.example.com`） |
 | `ENABLE_BEARER_AUTH` | Var | 否 | 关闭 | 设为 `'true'` 时按需允许 `Authorization: Bearer <DRIVE_PASSWORD>`（供脚本/CLI 使用） |
 | `DISABLE_AUTH_DELAY` | Var | 否 | 关闭 | 仅用于自动化测试环境，设为 `'true'` 时跳过登录失败渐进延时（**生产环境严禁开启**） |
@@ -102,7 +110,7 @@ node --test tests/*.test.mjs
 1. **创建 Pages 项目**：连接 Git 仓库，Framework preset 选 `None`，Build command 留空，Build output directory 填 `public`。
 2. **创建并隔离预览 R2 桶**：在 **R2** 控制台创建 `enwaycloud-preview`，确保 Preview Deployment 与生产桶 `enwaycloud` 完全隔离。
 3. **配置 Secret**：在 Pages 环境变量中设置 `DRIVE_PASSWORD` 与独立随机 `SESSION_SECRET`。
-4. **配置平台级防爆破限流（强烈推荐）**：应用层 `caches.default` 限流仅在单机房（PoP）生效。请在 **Cloudflare Dashboard → Security → WAF → Rate limiting rules** 为 `POST /api/auth` 添加边缘限流规则（免费套餐含 1 条规则）。
+4. **配置平台级防爆破与限流（强烈推荐）**：应用层 `caches.default` 限流仅在单机房（PoP）生效。请在 **Cloudflare Dashboard → Security → WAF → Rate limiting rules** 为 `POST /api/auth`（以及按需为 `POST /api/share` 与公开端点 `GET/HEAD /s/*`）添加边缘限流规则（免费套餐含 1 条规则，可用 `or` 合并表达式）。
 5. **收紧 R2 未完成分块回收规则**：Cloudflare R2 存储桶**默认会在 7 天后自动过期未完成的 Multipart 上传**。建议在 **R2 → 存储桶 → Settings → Object lifecycle rules** 添加 `Abort incomplete multipart uploads` = **1 day**，更快释放被中断分块占用的 10 GB 免费额度。
 
 ---
@@ -149,9 +157,9 @@ node --test tests/*.test.mjs
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。绑定当前文件 ETag，返回免数据库 HMAC-SHA256 分享页与下载直链 |
-| `GET` | `/s/<token>` | 公开访问：轻量毛玻璃落地页（展示文件名、大小、本地过期时间、下载与安全预览入口） |
-| `GET` / `HEAD` | `/s/<token>?dl=1[&inline=1]` | 公开只读直链下载（支持 `Range` `206` 断点续传）；危险 MIME 始终强制 `attachment` + 沙箱 CSP；原文件被覆盖（ETag 变更）或过期返回 `410` |
+| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。绑定当前文件 ETag，返回免数据库 HMAC-SHA256 分享页与下载直链；免密公开模式（`ALLOW_PUBLIC_ACCESS='true'` 且无密码）返回 `403` |
+| `GET` / `HEAD` | `/s/<token>` | 公开访问：轻量毛玻璃落地页（`HEAD` 仅返回 HTML 响应头，均附加 `X-Robots-Tag: noindex, nofollow` 与 nonce CSP） |
+| `GET` / `HEAD` | `/s/<token>?dl=1[&inline=1]` | 公开只读直链下载（支持 `Range` `206` 与 `If-Range`）；高危类型及 `application/pdf` 均强制 `attachment` + 沙箱 CSP（仅显式安全图片/音视频/纯文本支持 `inline=1`）；原文件覆盖或链接过期返回 `410` |
 
 ---
 

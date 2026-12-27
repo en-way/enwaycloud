@@ -17,55 +17,65 @@ export function isPlainObject(val) {
   return Boolean(val && typeof val === 'object' && !Array.isArray(val));
 }
 
+export const MAX_FILE_CACHE_PURGES = 16; // 单次请求最多清理的单文件缓存数，避免超过 Workers Free 50 子请求上限
+
 /**
  * 清除 Cloudflare Edge 边缘缓存 (支持单 key 或批量 key 数组，自动去重 URL)
- * 使用 context.waitUntil 守护异步淘汰，杜绝 Worker 实例提前休眠导致任务丢失
+ * 优先清理 ?all=1 与去重后的目录列表缓存，并对单文件 URL 清理数量设上限，防止子请求超限静默丢弃目录缓存
  * @param {object} context
  * @param {string} requestUrl
  * @param {string|string[]} keysOrKey
+ * @param {{ maxFilePurges?: number }} [options]
  */
-export function purgeEdgeCache(context, requestUrl, keysOrKey) {
+export function purgeEdgeCache(context, requestUrl, keysOrKey, options = {}) {
   if (typeof caches === 'undefined') return;
   try {
     const cache = caches.default;
     const keys = Array.isArray(keysOrKey) ? keysOrKey : [keysOrKey];
-    const urlSet = new Set();
+    const maxFilePurges = Number.isInteger(options.maxFilePurges) && options.maxFilePurges >= 0
+      ? options.maxFilePurges
+      : MAX_FILE_CACHE_PURGES;
+    const priorityUrls = new Set();
+    const fileUrls = new Set();
 
     const baseAllUrl = new URL(requestUrl);
     baseAllUrl.pathname = '/api/files';
     baseAllUrl.search = '?all=1';
-    urlSet.add(baseAllUrl.toString());
+    priorityUrls.add(baseAllUrl.toString());
 
     for (const key of keys) {
       if (!key) continue;
-      // 1. 单文件响应缓存
-      const fileUrl = new URL(requestUrl);
-      fileUrl.pathname = '/api/file';
-      fileUrl.search = `?key=${encodeURIComponent(key)}`;
-      urlSet.add(fileUrl.toString());
-
-      // 2. 如果是目录 key（以 / 结尾），同时清理该目录自身的列表缓存
+      // 1. 如果是目录 key（以 / 结尾），优先清理该目录自身的列表缓存
       if (key.endsWith('/')) {
         const selfDirUrl = new URL(requestUrl);
         selfDirUrl.pathname = '/api/files';
         selfDirUrl.search = `?prefix=${encodeURIComponent(key)}`;
-        urlSet.add(selfDirUrl.toString());
+        priorityUrls.add(selfDirUrl.toString());
       }
 
-      // 3. 上级父目录缓存（目录 key 先剥离尾部 / 再计算父级 prefix）
+      // 2. 优先清理上级父目录缓存（目录 key 先剥离尾部 / 再计算父级 prefix）
       const dirUrl = new URL(requestUrl);
       dirUrl.pathname = '/api/files';
       const trimmed = key.endsWith('/') ? key.slice(0, -1) : key;
       const prefix = trimmed.includes('/') ? trimmed.substring(0, trimmed.lastIndexOf('/') + 1) : '';
       dirUrl.search = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
-      urlSet.add(dirUrl.toString());
+      priorityUrls.add(dirUrl.toString());
       if (!prefix) {
         dirUrl.search = '?prefix=';
-        urlSet.add(dirUrl.toString());
+        priorityUrls.add(dirUrl.toString());
+      }
+
+      // 3. 单文件响应缓存（受子请求预算上限约束）
+      if (fileUrls.size < maxFilePurges) {
+        const fileUrl = new URL(requestUrl);
+        fileUrl.pathname = '/api/file';
+        fileUrl.search = `?key=${encodeURIComponent(key)}`;
+        fileUrls.add(fileUrl.toString());
       }
     }
 
-    const promises = Array.from(urlSet).map(u =>
+    const finalUrls = [...priorityUrls, ...fileUrls];
+    const promises = finalUrls.map(u =>
       cache.delete(new Request(u, { method: 'GET' }))
     );
 
