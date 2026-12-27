@@ -243,6 +243,7 @@ function findExistingConflictKeys(targetPrefix, validEntries) {
 export async function enqueueFiles(files) {
   const targetPrefix = state.currentPrefix;
   const validEntries = [];
+  const seenBatchKeys = new Set();
   const invalidErrors = [];
 
   for (const file of files) {
@@ -251,6 +252,10 @@ export async function enqueueFiles(files) {
       invalidErrors.push(check.error);
       continue;
     }
+    if (seenBatchKeys.has(check.key)) {
+      continue;
+    }
+    seenBatchKeys.add(check.key);
     validEntries.push({ file, key: check.key });
   }
 
@@ -305,6 +310,15 @@ export async function enqueueFiles(files) {
   processUploadQueue();
 }
 
+function hasOtherActiveItemWithFingerprint(excludeId, fingerprint) {
+  return state.uploadQueue.some(other => {
+    if (other.id === excludeId) return false;
+    if (other.status !== 'pending' && other.status !== 'uploading' && other.status !== 'paused') return false;
+    const otherKey = (other.targetPrefix ?? state.currentPrefix) + other.name;
+    return buildResumeFingerprint(otherKey, other.file) === fingerprint;
+  });
+}
+
 export function cancelUpload(id) {
   const item = state.uploadQueue.find(i => i.id === id);
   if (!item) return;
@@ -312,13 +326,15 @@ export function cancelUpload(id) {
   if (item.status === 'pending' || item.status === 'paused') {
     const targetKey = (item.targetPrefix ?? state.currentPrefix) + item.name;
     const fp = buildResumeFingerprint(targetKey, item.file);
-    const saved = loadMultipartResumeMap()[fp];
-    if (saved?.uploadId) {
-      removeMultipartResumeEntry(fp);
-      apiFetch(
-        `${API.file}?key=${encodeURIComponent(targetKey)}&action=abortMultipart&uploadId=${encodeURIComponent(saved.uploadId)}`,
-        { method: 'DELETE' }
-      ).catch(() => {});
+    if (!hasOtherActiveItemWithFingerprint(item.id, fp)) {
+      const saved = loadMultipartResumeMap()[fp];
+      if (saved?.uploadId) {
+        removeMultipartResumeEntry(fp);
+        apiFetch(
+          `${API.file}?key=${encodeURIComponent(targetKey)}&action=abortMultipart&uploadId=${encodeURIComponent(saved.uploadId)}`,
+          { method: 'DELETE' }
+        ).catch(() => {});
+      }
     }
     item.explicitCancel = true;
     item.status = 'canceled';
@@ -413,7 +429,7 @@ function renderUploadPanel() {
             <div class="upload-progress-fill" style="width:${item.progress}%"></div>
           </div>` : ''}
       </div>
-      <div class="upload-item-actions">
+      <div class="upload-item-actions" data-status="${item.status}">
         ${buildUploadActionsHtml(item)}
       </div>`;
 
@@ -428,7 +444,17 @@ function updateUploadItemUI(item) {
 
   const actionsEl = el.querySelector('.upload-item-actions');
   if (actionsEl) {
-    actionsEl.innerHTML = buildUploadActionsHtml(item);
+    if (actionsEl.dataset?.status !== item.status) {
+      actionsEl.innerHTML = buildUploadActionsHtml(item);
+      if (actionsEl.dataset) actionsEl.dataset.status = item.status;
+    } else {
+      const statusEl = actionsEl.querySelector('.upload-item-status');
+      if (statusEl) {
+        const statusText = getStatusText(item);
+        statusEl.textContent = statusText;
+        statusEl.title = item.error || statusText;
+      }
+    }
   }
 
   const info = el.querySelector('.upload-item-info');
@@ -798,6 +824,7 @@ async function uploadMultipart(item, key) {
           }
           if (err.code === 'NO_SUCH_UPLOAD') {
             removeMultipartResumeEntry(fingerprint);
+            item.progress = 0;
             throw new Error('分块上传会话已过期，请点击重试重新上传');
           }
           // 4xx 客户端错误或鉴权失效不重试
@@ -854,6 +881,7 @@ async function uploadMultipart(item, key) {
       const d = await completeRes.json().catch(() => ({}));
       if (d?.code === 'NO_SUCH_UPLOAD') {
         removeMultipartResumeEntry(fingerprint);
+        item.progress = 0;
         throw new Error('分块上传会话已过期，请点击重试重新上传');
       }
       const err = new Error(d.error || '完成分块合并失败');
@@ -867,8 +895,8 @@ async function uploadMultipart(item, key) {
       etag: completeData?.etag || null,
     };
   } catch (err) {
-    // 仅在用户显式取消时中止 R2 分块并删除续传记录；网络失败/401 保留断点以便续传
-    if (item.explicitCancel) {
+    // 仅在用户显式取消且无其他活动任务共享同一指纹时中止 R2 分块并删除续传记录
+    if (item.explicitCancel && !hasOtherActiveItemWithFingerprint(item.id, fingerprint)) {
       removeMultipartResumeEntry(fingerprint);
       apiFetch(
         `${API.file}?key=${encodeURIComponent(key)}&action=abortMultipart&uploadId=${encodeURIComponent(uploadId)}`,

@@ -303,11 +303,19 @@ dom.btnClearSearch?.addEventListener('click', () => {
   dom.searchInput?.focus();
 });
 
+export function clearSearchState() {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  state.searchQuery = '';
+  if (dom.searchInput) dom.searchInput.value = '';
+  if (dom.btnClearSearch) dom.btnClearSearch.hidden = true;
+}
+
 dom.btnClearFilter?.addEventListener('click', () => {
-  if (state.searchQuery.trim()) {
-    state.searchQuery = '';
-    if (dom.searchInput) dom.searchInput.value = '';
-    if (dom.btnClearSearch) dom.btnClearSearch.hidden = true;
+  if (state.searchQuery.trim() || searchDebounceTimer) {
+    clearSearchState();
   }
   setTypeFilter('all');
 });
@@ -469,6 +477,12 @@ dom.sidebarTree?.addEventListener('click', e => {
 // ─── 顶部标题与面包屑 ──────────────────────────────────────────────────────────
 function updateTopbarTitle() {
   if (!dom.topbarTitle) return;
+  const query = (state.searchQuery || '').trim();
+  if (query) {
+    const typeLabel = state.typeFilter !== 'all' ? TYPE_FILTER_LABELS[state.typeFilter] : '';
+    dom.topbarTitle.textContent = typeLabel ? `搜索「${typeLabel}」` : '搜索结果';
+    return;
+  }
   if (state.typeFilter !== 'all') {
     dom.topbarTitle.textContent = TYPE_FILTER_LABELS[state.typeFilter] || '全部文件';
     return;

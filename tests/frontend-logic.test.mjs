@@ -250,5 +250,16 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
     assert.equal(zipSrc.includes('preview.js'), false);
     assert.equal(zipSrc.includes('../vendor-loader.js'), true);
   });
+
+  it('cancels pending search debounce timer via clearSearchState', async () => {
+    const { state } = await import('../public/js/state.js');
+    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js');
+    state.selectedKeys = new Set(['keep-me.txt']);
+    setSearchQuery('pending-query');
+    clearSearchState();
+    await new Promise(r => setTimeout(r, 150));
+    assert.equal(state.searchQuery, '');
+    assert.equal(state.selectedKeys.has('keep-me.txt'), true);
+  });
 });
 

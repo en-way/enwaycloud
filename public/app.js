@@ -29,6 +29,7 @@ import {
   clearSelection,
   expandAncestors,
   setSearchQuery,
+  clearSearchState,
 } from './js/ui.js';
 import { openPreview, closePreview } from './js/preview.js';
 import './js/upload.js';
@@ -108,9 +109,7 @@ window.addEventListener('auth:unauthorized', () => {
     state.folders = [];
     state.selectedKeys.clear();
     state.typeFilter = 'all';
-    state.searchQuery = '';
-    if (dom.searchInput) dom.searchInput.value = '';
-    if (dom.btnClearSearch) dom.btnClearSearch.hidden = true;
+    clearSearchState();
     showLogin();
     showToast('会话已过期，请重新验证', 'warning');
   }
@@ -186,9 +185,7 @@ async function handleLogout() {
   state.folders = [];
   state.selectedKeys.clear();
   state.typeFilter = 'all';
-  state.searchQuery = '';
-  if (dom.searchInput) dom.searchInput.value = '';
-  if (dom.btnClearSearch) dom.btnClearSearch.hidden = true;
+  clearSearchState();
   showLogin();
 }
 
@@ -211,10 +208,8 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
     expandAncestors(prefix);
   }
   state.typeFilter = 'all';
-  if (prefix !== prevPrefix && state.searchQuery) {
-    state.searchQuery = '';
-    if (dom.searchInput) dom.searchInput.value = '';
-    if (dom.btnClearSearch) dom.btnClearSearch.hidden = true;
+  if (prefix !== prevPrefix) {
+    clearSearchState();
   }
   state.selectedKeys.clear();
   updateSelectionUI();
