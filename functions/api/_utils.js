@@ -272,7 +272,7 @@ export async function signShareToken({ key, etag }, env, ttlSeconds = SHARE_DEFA
  * @returns {Promise<{ ok: true, payload: { key: string, etag: string, exp: number } } | { ok: false, reason: 'invalid' | 'expired' | 'config' }>}
  */
 export async function verifyShareToken(token, env) {
-  if (!token || typeof token !== 'string') return { ok: false, reason: 'invalid' };
+  if (!token || typeof token !== 'string' || token.length > 2048) return { ok: false, reason: 'invalid' };
   const parts = token.split('.');
   if (parts.length !== 2) return { ok: false, reason: 'invalid' };
   const [payloadB64, sigB64] = parts;

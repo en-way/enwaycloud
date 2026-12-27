@@ -106,6 +106,7 @@ function showLogin() {
 window.addEventListener('auth:unauthorized', () => {
   if (!dom.app.hidden) {
     abortActiveZipDownload(false);
+    closeShareModal();
     clearDirCache({ clearProgress: true });
     state.currentPrefix = '';
     state.files = [];
@@ -176,6 +177,7 @@ dom.togglePassword.addEventListener('click', () => {
 
 async function handleLogout() {
   abortActiveZipDownload(false);
+  closeShareModal();
   closeDrawer();
   closeFabMenu();
   closeRowSheet();

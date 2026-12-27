@@ -107,6 +107,14 @@ async function generateShareLink(file, ttlSeconds) {
       throw new Error(data.error || data.message || `HTTP ${res.status}`);
     }
 
+    const isSafeShareUrl = typeof data.shareUrl === 'string' && (
+      data.shareUrl.startsWith('/s/')
+      || /^https?:\/\//i.test(data.shareUrl)
+    );
+    if (!isSafeShareUrl) {
+      throw new Error('服务端返回了无效的分享链接格式');
+    }
+
     if (dom.sharePageInput) dom.sharePageInput.value = data.shareUrl;
     if (dom.shareDownloadInput) dom.shareDownloadInput.value = data.downloadUrl || `${data.shareUrl}?dl=1`;
     if (dom.shareOpenLink) {
@@ -172,7 +180,8 @@ dom.shareTtlGroup?.addEventListener('click', e => {
   const btn = e.target.closest('[data-share-ttl]');
   if (!btn || !activeShareFile) return;
   const nextTtl = Number(btn.dataset.shareTtl);
-  if (!Number.isInteger(nextTtl) || nextTtl === selectedTtl) return;
+  const hasError = Boolean(dom.shareError && !dom.shareError.hidden);
+  if (!Number.isInteger(nextTtl) || (nextTtl === selectedTtl && !hasError)) return;
   selectedTtl = nextTtl;
   syncTtlButtons();
   generateShareLink(activeShareFile, selectedTtl);

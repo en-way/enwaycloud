@@ -145,6 +145,20 @@ describe('POST /api/share', () => {
     });
     assert.equal(badTtlRes.status, 400);
 
+    const strTtlRes = await shareApiOnRequest({
+      request: new Request('https://drive.example.com/api/share', {
+        method: 'POST',
+        body: JSON.stringify({ key: 'docs/hello.txt', ttlSeconds: '3600' }),
+      }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket },
+    });
+    assert.equal(strTtlRes.status, 400);
+
+    assert.deepEqual(
+      await verifyShareToken(`${'a'.repeat(2049)}.sig`, TEST_ENV),
+      { ok: false, reason: 'invalid' }
+    );
+
     const missingRes = await shareApiOnRequest({
       request: new Request('https://drive.example.com/api/share', {
         method: 'POST',

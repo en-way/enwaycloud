@@ -18,6 +18,7 @@ import {
 
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB
 const MIN_TTL_SECONDS = 60;
+const bodyEncoder = new TextEncoder();
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -44,7 +45,7 @@ export async function onRequest(context) {
   let body = null;
   try {
     const text = await request.text();
-    if (text.length > MAX_JSON_BODY_BYTES) {
+    if (bodyEncoder.encode(text).byteLength > MAX_JSON_BODY_BYTES) {
       return jsonResponse({ error: '请求体过大' }, 413);
     }
     body = JSON.parse(text);
@@ -64,18 +65,18 @@ export async function onRequest(context) {
 
   let ttlSeconds = SHARE_DEFAULT_TTL_SECONDS;
   if (body.ttlSeconds !== undefined && body.ttlSeconds !== null) {
-    const parsedTtl = Number(body.ttlSeconds);
     if (
-      !Number.isInteger(parsedTtl)
-      || parsedTtl < MIN_TTL_SECONDS
-      || parsedTtl > SHARE_MAX_TTL_SECONDS
+      typeof body.ttlSeconds !== 'number'
+      || !Number.isInteger(body.ttlSeconds)
+      || body.ttlSeconds < MIN_TTL_SECONDS
+      || body.ttlSeconds > SHARE_MAX_TTL_SECONDS
     ) {
       return jsonResponse(
         { error: `有效期须为 ${MIN_TTL_SECONDS} 秒至 ${SHARE_MAX_TTL_SECONDS} 秒（30 天）之间的整数` },
         400
       );
     }
-    ttlSeconds = parsedTtl;
+    ttlSeconds = body.ttlSeconds;
   }
 
   try {
