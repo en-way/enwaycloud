@@ -5,11 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261227_01" />
+  <link rel="stylesheet" href="/style.css?v=20261227_02" />
   <link rel="modulepreload" href="/js/config.js" />
   <link rel="modulepreload" href="/js/state.js" />
   <link rel="modulepreload" href="/js/api.js" />
   <link rel="modulepreload" href="/js/cache.js" />
+  <link rel="modulepreload" href="/js/vendor-loader.js" />
   <link rel="modulepreload" href="/js/ui.js" />
   <link rel="modulepreload" href="/js/preview.js" />
   <link rel="modulepreload" href="/js/upload.js" />
@@ -269,6 +270,22 @@
           </div>
 
           <div class="toolbar-actions">
+            <div class="search-box" role="search">
+              <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/>
+                <path d="m21 21-4.3-4.3"/>
+              </svg>
+              <input
+                type="search"
+                id="search-input"
+                class="search-input"
+                placeholder="搜索文件... (/)"
+                aria-label="搜索文件"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button type="button" id="btn-clear-search" class="btn-clear-search" title="清空搜索" aria-label="清空搜索" hidden>✕</button>
+            </div>
             <span id="file-count" class="file-count"></span>
             <button id="btn-refresh" class="btn btn-secondary btn-refresh" type="button" title="刷新列表" aria-label="刷新列表">
               <svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -738,6 +755,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261227_01"></script>
+  <script type="module" src="/app.js?v=20261227_02"></script>
 </body>
 </html>

@@ -773,6 +773,67 @@ body.has-selection .main {
   flex-shrink: 0;
 }
 
+.search-box {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 210px;
+  max-width: 100%;
+}
+
+.search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.search-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 28px 0 31px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--text-primary);
+  font-size: 13px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.search-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.btn-clear-search {
+  position: absolute;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-clear-search:hover {
+  background: rgba(15, 23, 42, 0.15);
+  color: var(--text-primary);
+}
+
 .file-count {
   font-size: 12.5px;
   color: var(--text-secondary);
@@ -1717,7 +1778,9 @@ body.has-selection .floating-panels-stack {
 .upload-item-status.status-uploading { color: var(--accent); }
 .upload-item-status.status-done      { color: var(--success); }
 .upload-item-status.status-error     { color: var(--danger); }
+.upload-item-status.status-paused    { color: var(--warning, #d97706); }
 
+.btn-retry-upload,
 .btn-cancel-upload {
   width: 22px;
   height: 22px;
@@ -1727,6 +1790,11 @@ body.has-selection .floating-panels-stack {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+.btn-retry-upload:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .btn-cancel-upload:hover {
@@ -3032,7 +3100,7 @@ body.has-selection .fab-add {
   }
 
   .workspace-bar {
-    flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -3046,6 +3114,15 @@ body.has-selection .fab-add {
   .toolbar-actions {
     gap: 6px;
     flex-shrink: 0;
+  }
+
+  .search-box {
+    width: 148px;
+  }
+
+  .search-input {
+    height: 32px;
+    font-size: 12.5px;
   }
 
   .file-count {

@@ -18,6 +18,7 @@ export const DIR_CACHE_TTL = 60 * 60 * 1000; // 1 小时有效期
 export const STORAGE_CACHE_KEY = 'r2_drive_cache_v2';
 export const STORAGE_TREE_KEY  = 'r2_drive_tree_v2';
 export const STORAGE_USAGE_KEY = 'r2_drive_usage_v1';
+export const STORAGE_MULTIPART_KEY = 'r2_drive_multipart_v1';
 export const TOTAL_CAPACITY_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB 免费额度
 export const MAX_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;       // 文本在线预览上限 2 MB
 export const MAX_RICH_PREVIEW_BYTES = 30 * 1024 * 1024;      // DOCX/XLSX/ZIP 在线解析上限 30 MB
