@@ -93,10 +93,14 @@ export function isDrawerOpen() {
   return Boolean(dom.sidebar && dom.sidebar.classList.contains('drawer-open'));
 }
 
+let drawerRafId = 0;
+
 export function openDrawer() {
   if (!dom.sidebar || !dom.drawerBackdrop) return;
+  if (drawerRafId) cancelAnimationFrame(drawerRafId);
   dom.drawerBackdrop.hidden = false;
-  requestAnimationFrame(() => {
+  drawerRafId = requestAnimationFrame(() => {
+    drawerRafId = 0;
     dom.sidebar.classList.add('drawer-open');
     dom.drawerBackdrop.classList.add('is-open');
     syncBodyScrollLock();
@@ -107,6 +111,10 @@ export function openDrawer() {
 
 export function closeDrawer() {
   if (!dom.sidebar || !dom.drawerBackdrop) return;
+  if (drawerRafId) {
+    cancelAnimationFrame(drawerRafId);
+    drawerRafId = 0;
+  }
   dom.sidebar.classList.remove('drawer-open');
   dom.drawerBackdrop.classList.remove('is-open');
   dom.btnMenu?.setAttribute('aria-expanded', 'false');

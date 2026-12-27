@@ -28,6 +28,7 @@ const RESUME_MAX_ENTRIES = 30;
 const keyEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 
 let queuePausedForAuth = false;
+let uploadAuthEpoch = 0;
 
 function byteLengthUtf8(str) {
   if (keyEncoder) return keyEncoder.encode(str).length;
@@ -157,6 +158,7 @@ document.addEventListener?.('drop', e => {
 });
 
 window.addEventListener?.('auth:unauthorized', () => {
+  uploadAuthEpoch++;
   queuePausedForAuth = true;
   for (const item of state.uploadQueue) {
     if (item.status === 'uploading') {
@@ -172,6 +174,7 @@ window.addEventListener?.('auth:unauthorized', () => {
 });
 
 window.addEventListener?.('auth:logout', () => {
+  uploadAuthEpoch++;
   queuePausedForAuth = false;
   for (const item of state.uploadQueue) {
     if (item.status === 'uploading' || item.status === 'pending' || item.status === 'paused') {
@@ -183,6 +186,7 @@ window.addEventListener?.('auth:logout', () => {
     }
   }
   state.uploadQueue.length = 0;
+  try { localStorage.removeItem(STORAGE_MULTIPART_KEY); } catch (_) {}
   if (dom.uploadList) dom.uploadList.innerHTML = '';
   if (dom.uploadPanel) dom.uploadPanel.hidden = true;
   if (dom.uploadPanelBadge) dom.uploadPanelBadge.textContent = '0';
@@ -290,6 +294,7 @@ export async function enqueueFiles(files) {
   let toEnqueue = validEntries;
   const conflicts = findExistingConflictKeys(targetPrefix, validEntries);
   if (conflicts.length > 0) {
+    const confirmEpoch = uploadAuthEpoch;
     const names = conflicts.slice(0, 3).map(c => `「${c.file.name}」`).join('、');
     const suffix = conflicts.length > 3 ? ` 等 ${conflicts.length} 个文件` : '';
     const overwrite = await showConfirm(
@@ -297,6 +302,9 @@ export async function enqueueFiles(files) {
       `当前目录已存在同名文件 ${names}${suffix}。点击「覆盖上传」将替换原有内容；点击「取消」则跳过这些同名文件。`,
       { okText: '覆盖上传', variant: 'primary' }
     );
+    if (confirmEpoch !== uploadAuthEpoch || dom.app?.hidden) {
+      return;
+    }
     if (!overwrite) {
       const conflictSet = new Set(conflicts.map(c => c.key));
       toEnqueue = validEntries.filter(e => !conflictSet.has(e.key));
@@ -750,6 +758,15 @@ async function uploadMultipart(item, key) {
     }
     const created = await createRes.json();
     uploadId = created.uploadId;
+    if (item.status === 'canceled' || item.status === 'paused' || item.explicitCancel || abortController.signal.aborted) {
+      if (uploadId) {
+        apiFetch(
+          `${API.file}?key=${encodeURIComponent(key)}&action=abortMultipart&uploadId=${encodeURIComponent(uploadId)}`,
+          { method: 'DELETE' }
+        ).catch(() => {});
+      }
+      throw new Error('Upload aborted');
+    }
     saveMultipartResumeEntry(fingerprint, {
       key,
       uploadId,

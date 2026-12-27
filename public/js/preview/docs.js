@@ -48,9 +48,14 @@ export async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
 
   let resizeHandler = null;
   let docxResizeObserver = null;
+  let docxScaleRafId = 0;
   let createdBlobUrls = [];
   setPreviewCleanup(() => {
     if (resizeHandler) window.removeEventListener('resize', resizeHandler);
+    if (docxScaleRafId) {
+      cancelAnimationFrame(docxScaleRafId);
+      docxScaleRafId = 0;
+    }
     if (docxResizeObserver) {
       try { docxResizeObserver.disconnect(); } catch (_) {}
       docxResizeObserver = null;
@@ -182,8 +187,11 @@ export async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
 
     if (docxWrapper && typeof ResizeObserver === 'function') {
       docxResizeObserver = new ResizeObserver(() => {
-        if (!isPreviewSessionActive(sessionId)) return;
-        applyDocxScale();
+        if (!isPreviewSessionActive(sessionId) || docxScaleRafId) return;
+        docxScaleRafId = requestAnimationFrame(() => {
+          docxScaleRafId = 0;
+          if (isPreviewSessionActive(sessionId)) applyDocxScale();
+        });
       });
       docxResizeObserver.observe(docxWrapper);
     }

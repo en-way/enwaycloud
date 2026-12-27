@@ -439,4 +439,67 @@ describe('PR #3 pre-release audit regressions', () => {
     assert.equal(zeroRange.status, 416);
     assert.equal(zeroRange.headers.get('Content-Range'), 'bytes */0');
   });
+
+  it('enforces strict RFC 9110 If-Range (weak ETag, future/loose dates, blank value) and skips extra head() without Range', async () => {
+    let headCalls = 0;
+    const uploaded = new Date('2026-12-27T00:00:00Z');
+    const bucket = makeMemoryBucket({
+      'weak.txt': { bytes: encoder.encode('0123456789'), etag: 'etag-w', uploaded },
+    });
+    const origHead = bucket.head.bind(bucket);
+    bucket.head = async k => {
+      headCalls++;
+      return origHead(k);
+    };
+    const origHeadWeak = bucket.head;
+    const { token } = await signShareToken({ key: 'weak.txt', etag: 'etag-w' }, TEST_ENV, 3600);
+
+    // 1. If-Range without Range must not perform an extra head()
+    const noRangeRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+        headers: { 'If-Range': '"etag-w"' },
+      }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      params: { token },
+    });
+    assert.equal(noRangeRes.status, 200);
+    assert.equal(headCalls, 0);
+
+    // 2. Future HTTP-date, loose JS date string, and empty If-Range all downgrade to 200
+    for (const badIfRange of ['Wed, 01 Jan 2099 00:00:00 GMT', '2099', '   ']) {
+      const res = await sharePublicOnRequest({
+        request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+          headers: { Range: 'bytes=0-3', 'If-Range': badIfRange },
+        }),
+        env: { ...TEST_ENV, R2_BUCKET: bucket },
+        params: { token },
+      });
+      assert.equal(res.status, 200, `expected 200 for If-Range=${JSON.stringify(badIfRange)}`);
+    }
+
+    // 3. Exact IMF-fixdate match returns 206
+    const exactDateRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+        headers: { Range: 'bytes=0-3', 'If-Range': uploaded.toUTCString() },
+      }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      params: { token },
+    });
+    assert.equal(exactDateRes.status, 206);
+    assert.equal(await exactDateRes.text(), '0123');
+
+    // 4. Strong If-Range against weak current httpEtag downgrades to 200
+    bucket.head = async k => {
+      const h = await origHeadWeak(k);
+      return h ? { ...h, httpEtag: 'W/"etag-w"' } : null;
+    };
+    const weakRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+        headers: { Range: 'bytes=0-3', 'If-Range': '"etag-w"' },
+      }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      params: { token },
+    });
+    assert.equal(weakRes.status, 200);
+  });
 });

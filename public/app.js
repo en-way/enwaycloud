@@ -3,8 +3,8 @@
  */
 
 import { API, DIR_CACHE_TTL } from './js/config.js';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible, closeOverlayModal } from './js/state.js';
-import { apiFetch, showToast } from './js/api.js';
+import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -98,14 +98,16 @@ function hideLoader() {
 }
 
 let loadSeq = 0;
+let authEpoch = 0;
 
 function closeAllOverlays() {
+  cancelActiveConfirm();
+  closeSortMenu();
   closeShareModal();
   closePreview();
   closeMkdirModal();
   closeRenameModal();
   closeMoveModal();
-  closeOverlayModal(dom.confirmModal);
   closeDrawer();
   closeFabMenu();
   closeRowSheet();
@@ -119,6 +121,7 @@ function showLogin() {
 
 window.addEventListener('auth:unauthorized', () => {
   if (!dom.app.hidden) {
+    authEpoch++;
     loadSeq++;
     abortActiveZipDownload(false);
     closeAllOverlays();
@@ -193,6 +196,7 @@ dom.togglePassword.addEventListener('click', () => {
 });
 
 async function handleLogout() {
+  authEpoch++;
   loadSeq++;
   abortActiveZipDownload(false);
   closeAllOverlays();
@@ -225,7 +229,9 @@ dom.drawerBackdrop?.addEventListener('click', closeDrawer);
 // ─── 文件数据加载 (全盘轻量虚拟树 + localStorage 持久化 + 请求合并) ───────────────
 export async function loadFiles(prefix = '', forceRefresh = false) {
   const seq = ++loadSeq;
-  const isStale = () => seq !== loadSeq || state.currentPrefix !== prefix || dom.app.hidden;
+  const epoch = authEpoch;
+  const isSessionAlive = () => epoch === authEpoch && !dom.app.hidden;
+  const isActiveView = () => isSessionAlive() && seq === loadSeq && state.currentPrefix === prefix;
   const prevPrefix = state.currentPrefix;
   state.loading = true;
   state.currentPrefix = prefix;
@@ -277,9 +283,16 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
     try {
       await inFlightRequests.get(inFlightKey);
     } catch (_) {}
-    if (!isStale()) {
+    if (isActiveView()) {
+      const vData = (!forceRefresh && state.isVirtualTree && state.allObjects)
+        ? extractVirtualDir(prefix)
+        : null;
       const joinedCache = dirCache.get(prefix);
-      if (joinedCache) {
+      if (vData) {
+        state.folders = vData.folders;
+        state.files = vData.files;
+        renderFileList();
+      } else if (joinedCache) {
         state.folders = joinedCache.folders || [];
         state.files = joinedCache.files || [];
         renderFileList();
@@ -295,6 +308,7 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       const res = await apiFetch(reqUrl);
       if (res.status === 401 || res.status === 503) {
         if (!dom.app.hidden || res.status === 503) {
+          authEpoch++;
           loadSeq++;
           abortActiveZipDownload(false);
           closeAllOverlays();
@@ -304,6 +318,8 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
           state.folders = [];
           state.selectedKeys.clear();
           state.typeFilter = 'all';
+          state.loading = false;
+          setLoading(false);
           clearSearchState();
           showLogin();
           if (res.status === 503) {
@@ -313,16 +329,16 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
         }
         return;
       }
-      if (isStale()) return;
+      if (!isSessionAlive()) return;
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        if (!isStale()) {
+        if (isActiveView()) {
           showToast(data.error || '获取文件列表失败', 'error');
         }
         return;
       }
       const data = await res.json();
-      if (isStale()) return;
+      if (!isSessionAlive()) return;
 
       let nextFolders = [];
       let nextFiles = [];
@@ -341,16 +357,16 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
 
           const dirUrl = `${API.files}?prefix=${encodeURIComponent(prefix)}${forceRefresh ? '&refresh=1' : ''}`;
           const dirRes = await apiFetch(dirUrl);
-          if (isStale()) return;
+          if (!isSessionAlive()) return;
           if (!dirRes.ok) {
             const errData = await dirRes.json().catch(() => ({}));
-            if (!isStale()) {
+            if (isActiveView()) {
               showToast(errData.error || '获取根目录列表失败', 'error');
             }
             return;
           }
           const dirData = await dirRes.json();
-          if (isStale()) return;
+          if (!isSessionAlive()) return;
           nextFolders = dirData.folders || [];
           nextFiles = dirData.files || [];
           isTruncatedDir = Boolean(dirData.truncated);
@@ -375,10 +391,9 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
         isTruncatedDir = Boolean(data.truncated);
       }
 
-      if (isStale()) return;
-      state.folders = nextFolders;
-      state.files = nextFiles;
+      if (!isSessionAlive()) return;
 
+      // 只要仍处于同一登录会话，始终写入 dirCache（修复 A -> B -> A 并发合并丢响应回归）
       if (!isTruncatedDir) {
         dirCache.set(prefix, {
           folders: nextFolders,
@@ -386,13 +401,19 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
           timestamp: Date.now(),
         });
         saveDirCacheToStorage();
-      } else {
-        showToast('当前目录项超过 1,000 个，降级模式仅显示前 1,000 项', 'warning', 4500);
       }
 
-      renderFileList();
+      // 仅当前仍停留在目标目录时才更新视图状态与 DOM
+      if (isActiveView()) {
+        state.folders = nextFolders;
+        state.files = nextFiles;
+        if (isTruncatedDir) {
+          showToast('当前目录项超过 1,000 个，降级模式仅显示前 1,000 项', 'warning', 4500);
+        }
+        renderFileList();
+      }
     } catch (err) {
-      if (!isStale()) {
+      if (isActiveView()) {
         showToast('网络错误：' + err.message, 'error');
       }
     } finally {

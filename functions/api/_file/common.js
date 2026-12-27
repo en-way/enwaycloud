@@ -17,15 +17,16 @@ export function isPlainObject(val) {
   return Boolean(val && typeof val === 'object' && !Array.isArray(val));
 }
 
-export const MAX_FILE_CACHE_PURGES = 16; // 单次请求最多清理的单文件缓存数，避免超过 Workers Free 50 子请求上限
+export const MAX_FILE_CACHE_PURGES = 16; // 单次请求最多清理的单文件缓存数
+export const MAX_TOTAL_CACHE_PURGES = 24; // 目录优先 + 单文件缓存总上限，配合 MOVE_BATCH_SIZE=6 严格低于 Workers Free 50 子请求上限
 
 /**
  * 清除 Cloudflare Edge 边缘缓存 (支持单 key 或批量 key 数组，自动去重 URL)
- * 优先清理 ?all=1 与去重后的目录列表缓存，并对单文件 URL 清理数量设上限，防止子请求超限静默丢弃目录缓存
+ * 优先清理 ?all=1 与去重后的目录列表缓存，并对单文件与总清理数量设上限，防止子请求超限静默丢弃目录缓存
  * @param {object} context
  * @param {string} requestUrl
  * @param {string|string[]} keysOrKey
- * @param {{ maxFilePurges?: number }} [options]
+ * @param {{ maxFilePurges?: number, maxTotalPurges?: number }} [options]
  */
 export function purgeEdgeCache(context, requestUrl, keysOrKey, options = {}) {
   if (typeof caches === 'undefined') return;
@@ -35,6 +36,9 @@ export function purgeEdgeCache(context, requestUrl, keysOrKey, options = {}) {
     const maxFilePurges = Number.isInteger(options.maxFilePurges) && options.maxFilePurges >= 0
       ? options.maxFilePurges
       : MAX_FILE_CACHE_PURGES;
+    const maxTotalPurges = Number.isInteger(options.maxTotalPurges) && options.maxTotalPurges >= 1
+      ? options.maxTotalPurges
+      : MAX_TOTAL_CACHE_PURGES;
     const priorityUrls = new Set();
     const fileUrls = new Set();
 
@@ -65,7 +69,7 @@ export function purgeEdgeCache(context, requestUrl, keysOrKey, options = {}) {
         priorityUrls.add(dirUrl.toString());
       }
 
-      // 3. 单文件响应缓存（受子请求预算上限约束）
+      // 3. 单文件响应缓存（受单文件与总子请求预算上限约束）
       if (fileUrls.size < maxFilePurges) {
         const fileUrl = new URL(requestUrl);
         fileUrl.pathname = '/api/file';
@@ -74,7 +78,7 @@ export function purgeEdgeCache(context, requestUrl, keysOrKey, options = {}) {
       }
     }
 
-    const finalUrls = [...priorityUrls, ...fileUrls];
+    const finalUrls = [...priorityUrls, ...fileUrls].slice(0, maxTotalPurges);
     const promises = finalUrls.map(u =>
       cache.delete(new Request(u, { method: 'GET' }))
     );
