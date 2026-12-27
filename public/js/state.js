@@ -3,7 +3,7 @@
  * 全局应用状态、DOM 引用缓存与全盘虚拟树持久化读写
  */
 
-import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js';
+import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261227_08';
 
 // 清理历史版本遗留在 localStorage 中的明文密码（安全迁移）
 try {

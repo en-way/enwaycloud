@@ -3,10 +3,10 @@
  * 手机端 FAB 快捷菜单与单项 Bottom Sheet 控制
  */
 
-import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js';
-import { state, dom, syncBodyScrollLock } from '../state.js';
-import { getFolderStats } from '../cache.js';
-import { formatFolderMeta } from '../ui.js';
+import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_08';
+import { state, dom, syncBodyScrollLock } from '../state.js?v=20261227_08';
+import { getFolderStats } from '../cache.js?v=20261227_08';
+import { formatFolderMeta } from '../ui.js?v=20261227_08';
 
 let mobileHandlers = {
   onOpenMkdir: () => {},

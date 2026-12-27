@@ -19,7 +19,7 @@ const revokedUrls = [];
 globalThis.URL = class MockURL extends globalThis.URL {};
 globalThis.URL.revokeObjectURL = u => revokedUrls.push(u);
 
-const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js');
+const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js?v=20261227_08');
 const { MIME_MAP } = await import('../functions/api/file.js');
 const {
   setTextCache,
@@ -31,7 +31,7 @@ const {
   clearTextCache,
   clearXlsxCache,
   clearHeicCache,
-} = await import('../public/js/cache.js');
+} = await import('../public/js/cache.js?v=20261227_08');
 
 describe('frontend config & MIME parity', () => {
   it('appends ?v= cache-busting query string to every VENDOR_URLS entry', () => {
@@ -88,8 +88,8 @@ describe('versioned preview LRU caches', () => {
 
 describe('PR #1 review regression tests', () => {
   it('does not rewrite failed child files when exactOnly folder placeholder moves', async () => {
-    const { state } = await import('../public/js/state.js');
-    const { optimisticMoveItems } = await import('../public/js/cache.js');
+    const { state } = await import('../public/js/state.js?v=20261227_08');
+    const { optimisticMoveItems } = await import('../public/js/cache.js?v=20261227_08');
     state.isVirtualTree = true;
     state.allObjects = [
       { key: 'docs/', size: 0, uploaded: null, etag: null },
@@ -108,7 +108,7 @@ describe('PR #1 review regression tests', () => {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     const JSZip = require('../public/vendor/jszip.min.js');
-    const { readZipEntryWithLimit } = await import('../public/js/preview.js');
+    const { readZipEntryWithLimit } = await import('../public/js/preview.js?v=20261227_08');
 
     const zip = new JSZip();
     zip.file('bomb.txt', new Uint8Array(512 * 1024), { compression: 'DEFLATE', compressionOptions: { level: 9 } });
@@ -130,7 +130,7 @@ describe('PR #1 review regression tests', () => {
   });
 
   it('sanitizes DOCX CSS using strict url() allowlist', async () => {
-    const { sanitizeDocxContainer } = await import('../public/js/preview.js');
+    const { sanitizeDocxContainer } = await import('../public/js/preview.js?v=20261227_08');
     const styleEl = {
       textContent: [
         "@import url('https://evil.com/a.css');",
@@ -165,7 +165,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('filters objects and folder keys case-insensitively with multi-term AND search', async () => {
-    const { filterObjectsByQuery } = await import('../public/js/ui.js');
+    const { filterObjectsByQuery } = await import('../public/js/ui.js?v=20261227_08');
     const items = [
       { key: 'docs/2026/Annual-Report.pdf' },
       { key: 'docs/2025/Annual-Report.pdf' },
@@ -185,7 +185,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('routes batch downloads to ZIP when folder selected or >= 3 files selected', async () => {
-    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js');
+    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js?v=20261227_08');
     assert.equal(MULTI_FILE_ZIP_THRESHOLD, 3);
     assert.equal(shouldUseZipForBatchDownload(['a.txt']), false);
     assert.equal(shouldUseZipForBatchDownload(['a.txt', 'b.txt']), false);
@@ -196,7 +196,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
 
   it('validates upload filenames and 1024-byte UTF-8 key limit', async () => {
     if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
-    const { validateUploadKey } = await import('../public/js/upload.js');
+    const { validateUploadKey } = await import('../public/js/upload.js?v=20261227_08');
     assert.deepEqual(validateUploadKey('docs/', 'report.pdf'), { ok: true, key: 'docs/report.pdf' });
     assert.equal(validateUploadKey('docs/', '').ok, false);
     assert.equal(validateUploadKey('docs/', '..').ok, false);
@@ -214,7 +214,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
       saveMultipartResumeEntry,
       loadMultipartResumeMap,
       removeMultipartResumeEntry,
-    } = await import('../public/js/upload.js');
+    } = await import('../public/js/upload.js?v=20261227_08');
 
     const fp = buildResumeFingerprint('video/demo.mp4', { size: 50_000_000, lastModified: 1700000000 });
     assert.equal(fp, 'video/demo.mp4|50000000|1700000000');
@@ -252,14 +252,51 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('cancels pending search debounce timer via clearSearchState', async () => {
-    const { state } = await import('../public/js/state.js');
-    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js');
+    const { state } = await import('../public/js/state.js?v=20261227_08');
+    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js?v=20261227_08');
     state.selectedKeys = new Set(['keep-me.txt']);
     setSearchQuery('pending-query');
     clearSearchState();
     await new Promise(r => setTimeout(r, 150));
     assert.equal(state.searchQuery, '');
     assert.equal(state.selectedKeys.has('keep-me.txt'), true);
+  });
+
+  it('keeps identical ?v= cache-busting query string across index.html and all public ES module imports', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+    const html = fs.readFileSync(path.join(repoRoot, 'public/index.html'), 'utf8');
+
+    const versions = new Set();
+    for (const m of html.matchAll(/(?:href="(\/style\.css[^"]*)"|src="(\/app\.js[^"]*)"|rel="modulepreload"\s+href="(\/js\/[^"]*)")/g)) {
+      const url = m[1] || m[2] || m[3];
+      const vm = /\?v=([A-Za-z0-9_.-]+)$/.exec(url);
+      assert.ok(vm, `missing ?v= on index.html asset: ${url}`);
+      versions.add(vm[1]);
+    }
+
+    function walk(dir) {
+      const out = [];
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) out.push(...walk(p));
+        else if (e.name.endsWith('.js')) out.push(p);
+      }
+      return out;
+    }
+    const jsFiles = [path.join(repoRoot, 'public/app.js'), ...walk(path.join(repoRoot, 'public/js'))];
+    for (const f of jsFiles) {
+      const src = fs.readFileSync(f, 'utf8');
+      for (const m of src.matchAll(/(?:from|import)\s+['"](\.\.?\/[^'"]+\.js(?:\?[^'"]*)?)['"]/g)) {
+        const spec = m[1];
+        const vm = /\?v=([A-Za-z0-9_.-]+)$/.exec(spec);
+        assert.ok(vm, `missing ?v= on ES module import in ${path.relative(repoRoot, f)}: ${spec}`);
+        versions.add(vm[1]);
+      }
+    }
+
+    assert.equal(versions.size, 1, `expected single unified ?v= version, found: ${[...versions].join(', ')}`);
   });
 });
 

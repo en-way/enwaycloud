@@ -3,19 +3,19 @@
  * 图片相册级预览（普通图片 + heic-to 解码 / 缩放旋转拖拽 / 左右切换 / 后台预解码）
  */
 
-import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js';
-import { dom } from '../state.js';
-import { apiFetch, buildMediaUrl, downloadFile } from '../api.js';
-import { getHeicCache, setHeicCache } from '../cache.js';
-import { getCurrentOrderedFiles } from '../ui.js';
-import { loadHeicToModule } from '../vendor-loader.js';
+import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js?v=20261227_08';
+import { dom } from '../state.js?v=20261227_08';
+import { apiFetch, buildMediaUrl, downloadFile } from '../api.js?v=20261227_08';
+import { getHeicCache, setHeicCache } from '../cache.js?v=20261227_08';
+import { getCurrentOrderedFiles } from '../ui.js?v=20261227_08';
+import { loadHeicToModule } from '../vendor-loader.js?v=20261227_08';
 import {
   previewSession,
   setPreviewCleanup,
   cancelHeicPrefetch,
   isPreviewSessionActive,
   renderPreviewFallback,
-} from './session.js';
+} from './session.js?v=20261227_08';
 
 function scheduleNextHeicPrefetch(gallery, currentIndex, sessionId, slideToken) {
   cancelHeicPrefetch();

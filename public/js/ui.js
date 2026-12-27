@@ -15,10 +15,10 @@ import {
   renderSvgIcon,
   renderFileBadge,
   hasFullVirtualTree,
-} from './config.js';
-import { state, dom, syncBodyScrollLock } from './state.js';
-import { buildMediaUrl } from './api.js';
-import { dirCache, updateStorageUI, getFolderStats } from './cache.js';
+} from './config.js?v=20261227_08';
+import { state, dom, syncBodyScrollLock } from './state.js?v=20261227_08';
+import { buildMediaUrl } from './api.js?v=20261227_08';
+import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261227_08';
 
 export function formatFolderMeta(stats) {
   if (!stats) {
