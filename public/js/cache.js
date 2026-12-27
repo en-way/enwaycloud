@@ -571,7 +571,6 @@ export function optimisticAddFolder(folderKey) {
         key: folderKey,
         size: 0,
         uploaded: new Date().toISOString(),
-        httpMetadata: { contentType: 'application/x-directory' },
         etag: null,
       });
       bumpVirtualTreeVersion();
@@ -607,7 +606,6 @@ export function optimisticAddFile(key, size, mimeType, etag = null) {
     key,
     size,
     uploaded: new Date().toISOString(),
-    httpMetadata: { contentType: mimeType || 'application/octet-stream' },
     etag: etag || null,
   };
 
@@ -642,7 +640,7 @@ export function optimisticMoveItems(mappings) {
     revokeHeicCacheKey(m.from);
     deleteXlsxCache(m.from);
 
-    if (m.isFolder) {
+    if (m.isFolder && !m.exactOnly) {
       if (state.allObjects) {
         state.allObjects.forEach(obj => {
           if (obj.key.startsWith(m.from)) {

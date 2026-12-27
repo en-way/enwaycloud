@@ -9,7 +9,12 @@ globalThis.localStorage = {
   removeItem: k => storageMap.delete(k),
 };
 globalThis.sessionStorage = globalThis.localStorage;
-globalThis.document = { getElementById: () => null };
+const stubEl = () => ({ addEventListener: () => {}, hidden: true, classList: { toggle: () => {}, add: () => {}, remove: () => {}, contains: () => false }, style: {} });
+globalThis.document = {
+  getElementById: () => stubEl(),
+  addEventListener: () => {},
+  body: { style: {}, classList: { toggle: () => {}, add: () => {}, remove: () => {} } },
+};
 const revokedUrls = [];
 globalThis.URL = class MockURL extends globalThis.URL {};
 globalThis.URL.revokeObjectURL = u => revokedUrls.push(u);
@@ -78,5 +83,78 @@ describe('versioned preview LRU caches', () => {
     assert.equal(getHeicCache('photo.heic', 'etag-1'), 'blob:heic-1');
     assert.equal(getHeicCache('photo.heic', 'etag-2'), null);
     assert.deepEqual(revokedUrls, ['blob:heic-1']);
+  });
+});
+
+describe('PR #1 review regression tests', () => {
+  it('does not rewrite failed child files when exactOnly folder placeholder moves', async () => {
+    const { state } = await import('../public/js/state.js');
+    const { optimisticMoveItems } = await import('../public/js/cache.js');
+    state.isVirtualTree = true;
+    state.allObjects = [
+      { key: 'docs/', size: 0, uploaded: null, etag: null },
+      { key: 'docs/ok.txt', size: 10, uploaded: null, etag: 'e1' },
+      { key: 'docs/failed.txt', size: 20, uploaded: null, etag: 'e2' },
+    ];
+    optimisticMoveItems([
+      { from: 'docs/', to: 'docs2/', isFolder: true, exactOnly: true },
+      { from: 'docs/ok.txt', to: 'docs2/ok.txt', isFolder: false, exactOnly: true },
+    ]);
+    const keys = state.allObjects.map(o => o.key).sort();
+    assert.deepEqual(keys, ['docs/failed.txt', 'docs2/', 'docs2/ok.txt']);
+  });
+
+  it('aborts real vendored JSZip stream on bomb limit and AbortSignal', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const JSZip = require('../public/vendor/jszip.min.js');
+    const { readZipEntryWithLimit } = await import('../public/js/preview.js');
+
+    const zip = new JSZip();
+    zip.file('bomb.txt', new Uint8Array(512 * 1024), { compression: 'DEFLATE', compressionOptions: { level: 9 } });
+    const buf = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
+    const loaded = await JSZip.loadAsync(buf);
+    const entry = loaded.file('bomb.txt');
+
+    await assert.rejects(
+      () => readZipEntryWithLimit(entry, 64 * 1024),
+      /安全上限/
+    );
+
+    const ac = new AbortController();
+    ac.abort();
+    await assert.rejects(
+      () => readZipEntryWithLimit(entry, 1024 * 1024, ac.signal),
+      err => err && err.name === 'AbortError'
+    );
+  });
+
+  it('sanitizes DOCX CSS using strict url() allowlist', async () => {
+    const { sanitizeDocxContainer } = await import('../public/js/preview.js');
+    const styleEl = {
+      textContent: [
+        "@import url('https://evil.com/a.css');",
+        ".a { background: url(/api/file?key=secret.txt); }",
+        ".b { background: url('https://evil.com/a)b'); }",
+        ".c { background: url(vbscript:msgbox(1)); }",
+        ".d { background: url(blob:https://self.example/img1); }",
+        ".e { background: url(data:image/png;base64,AAAA); }",
+        ".f { background: url(data:image/svg+xml;base64,PHN2Zz4=); }",
+      ].join('\n'),
+    };
+    const mockRoot = {
+      querySelectorAll(sel) {
+        if (sel === 'style') return [styleEl];
+        return [];
+      },
+    };
+    const blobUrls = sanitizeDocxContainer(mockRoot);
+    assert.deepEqual(blobUrls, ['blob:https://self.example/img1']);
+    assert.equal(styleEl.textContent.includes('/api/file'), false);
+    assert.equal(styleEl.textContent.includes('vbscript:'), false);
+    assert.equal(styleEl.textContent.includes('evil.com'), false);
+    assert.equal(styleEl.textContent.includes('svg+xml'), false);
+    assert.equal(styleEl.textContent.includes('blob:https://self.example/img1'), true);
+    assert.equal(styleEl.textContent.includes('data:image/png;base64,AAAA'), true);
   });
 });

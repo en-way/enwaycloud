@@ -756,7 +756,7 @@ async function submitRename(e) {
     } else {
       const exactMappings = succeededResults
         .filter(r => r.from && r.to)
-        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/') }));
+        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/'), exactOnly: true }));
       if (exactMappings.length > 0) {
         optimisticMoveItems(exactMappings);
       }
@@ -971,7 +971,7 @@ async function submitMove() {
       // 存在部分失败（如目录内某子文件冲突）时，按后端逐对象成功明细精确更新，避免误移失败子文件
       const exactMappings = succeededResults
         .filter(r => r.from && r.to)
-        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/') }));
+        .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/'), exactOnly: true }));
       if (exactMappings.length > 0) {
         optimisticMoveItems(exactMappings);
       }

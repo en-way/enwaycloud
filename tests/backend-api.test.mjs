@@ -248,11 +248,14 @@ describe('auth.js IPv6 /64 normalization & empty password counting', () => {
     globalThis.caches = prevCaches;
   });
 
-  it('normalizes different IPv6 interface IDs in the same /64 prefix', () => {
+  it('normalizes different IPv6 interface IDs in the same /64 prefix and handles edge cases', () => {
     const a = normalizeIpForRateLimit('2001:db8:abcd:12::1');
     const b = normalizeIpForRateLimit('2001:0db8:abcd:0012:ffff:1111:2222:3333');
     assert.equal(a, b);
     assert.equal(a, '2001:0db8:abcd:0012::/64');
+    assert.equal(normalizeIpForRateLimit('1.2.3.4:8080'), '1.2.3.4');
+    assert.equal(normalizeIpForRateLimit('fe80::1%eth0'), 'fe80:0000:0000:0000::/64');
+    assert.equal(normalizeIpForRateLimit('2001:db8::1::2'), '2001:db8::1::2');
   });
 
   it('counts empty password attempts toward 429 lockout', async () => {
@@ -318,6 +321,16 @@ describe('files.js & file.js data safety and Range cache', () => {
     assert.equal(res2.status, 206);
     assert.equal(await res2.text(), '0123');
     assert.equal(bucket.stats.get, 1);
+
+    const ctx3 = makeContext(
+      new Request('https://drive.example.com/api/file?key=docs/big.pdf', {
+        headers: { Range: 'bytes=0-3', 'If-Range': '"old-etag"' },
+      }),
+      env
+    );
+    const res3 = await fileOnRequest(ctx3);
+    assert.equal(res3.status, 200);
+    assert.equal(bucket.stats.get, 2);
   });
 
   it('rejects batchDelete with >1000 keys instead of silently truncating', async () => {

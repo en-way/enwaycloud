@@ -27,19 +27,28 @@ const rlEncoder = new TextEncoder();
  * @returns {string}
  */
 export function normalizeIpForRateLimit(rawIp) {
-  const ip = String(rawIp || '').trim().toLowerCase();
+  let ip = String(rawIp || '').trim().toLowerCase();
   if (!ip) return 'unknown';
-  // IPv4 直接原样返回（剥离可能带有的端口）
+  // 剥离可能存在的 IPv6 zone ID（如 fe80::1%eth0）
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
+  // IPv4 或带端口 IPv4（如 1.2.3.4:8080）
   if (!ip.includes(':')) return ip;
+  const ipv4PortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
+  if (ipv4PortMatch) return ipv4PortMatch[1];
   // IPv4-mapped IPv6 (e.g. ::ffff:1.2.3.4)
   if (ip.startsWith('::ffff:') && ip.slice(7).includes('.')) {
     return ip.slice(7);
   }
-  const [headPart = '', tailPart = ''] = ip.split('::');
+  const doubleColonParts = ip.split('::');
+  if (doubleColonParts.length > 2) return ip;
+  const hasDoubleColon = doubleColonParts.length === 2;
+  const [headPart = '', tailPart = ''] = doubleColonParts;
   const head = headPart ? headPart.split(':').filter(Boolean) : [];
-  const tail = ip.includes('::') ? (tailPart ? tailPart.split(':').filter(Boolean) : []) : [];
-  const missing = Math.max(0, 8 - head.length - tail.length);
-  const full = ip.includes('::')
+  const tail = hasDoubleColon ? (tailPart ? tailPart.split(':').filter(Boolean) : []) : [];
+  const missing = hasDoubleColon ? 8 - head.length - tail.length : 0;
+  if (missing < 0) return ip;
+  const full = hasDoubleColon
     ? [...head, ...Array(missing).fill('0'), ...tail]
     : head;
   if (full.length !== 8) return ip;

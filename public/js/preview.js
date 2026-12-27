@@ -78,10 +78,16 @@ const DOCX_DANGEROUS_SELECTOR = 'script, iframe, object, embed, meta, base, form
  * @param {number} maxBytes
  * @returns {Promise<Uint8Array>}
  */
-function readZipEntryWithLimit(zipEntry, maxBytes) {
+export function readZipEntryWithLimit(zipEntry, maxBytes, signal) {
   return new Promise((resolve, reject) => {
     if (!zipEntry || typeof zipEntry.internalStream !== 'function') {
       reject(new Error('当前压缩库不支持流式解压校验'));
+      return;
+    }
+    if (signal?.aborted) {
+      const abortErr = new Error('操作已取消');
+      abortErr.name = 'AbortError';
+      reject(abortErr);
       return;
     }
     const stream = zipEntry.internalStream('uint8array');
@@ -89,12 +95,26 @@ function readZipEntryWithLimit(zipEntry, maxBytes) {
     let total = 0;
     let settled = false;
 
+    const cleanupSignal = () => {
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
     const fail = err => {
       if (settled) return;
       settled = true;
+      cleanupSignal();
       try { stream.pause?.(); } catch (_) {}
       reject(err);
     };
+
+    const onAbort = () => {
+      const abortErr = new Error('操作已取消');
+      abortErr.name = 'AbortError';
+      fail(abortErr);
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
 
     stream.on('data', chunk => {
       if (settled) return;
@@ -110,6 +130,7 @@ function readZipEntryWithLimit(zipEntry, maxBytes) {
     stream.on('end', () => {
       if (settled) return;
       settled = true;
+      cleanupSignal();
       const merged = new Uint8Array(total);
       let offset = 0;
       for (const c of chunks) {
@@ -123,14 +144,17 @@ function readZipEntryWithLimit(zipEntry, maxBytes) {
 }
 
 const xmlDecoder = new TextDecoder('utf-8');
+const DOCX_XML_ENTRY_RE = /^(?:word\/.*(?:\.xml|\.rels)|\[Content_Types\]\.xml|_rels\/\.rels)$/i;
+const DOCX_CSS_URL_TOKEN_RE = /url\(\s*(?:'([^']*)'|"([^"]*)"|([^'")\s]+))\s*\)/gi;
 
 /**
  * 渲染前使用已加载的 JSZip 预清洗 word/*.xml 中异常非十六进制 w:sym/@char，
- * 并基于真实流式解压字节数防御 DOCX ZIP 炸弹；异常时 Fail-Closed 抛错降级为下载。
+ * 并基于真实流式解压字节数防御 DOCX ZIP 炸弹（含 .rels 与 [Content_Types].xml）；异常时 Fail-Closed 抛错降级为下载。
  * @param {Blob} blob
+ * @param {AbortSignal} [signal]
  * @returns {Promise<Blob>}
  */
-async function sanitizeDocxZipBlob(blob) {
+async function sanitizeDocxZipBlob(blob, signal) {
   if (!window.JSZip) {
     throw new Error('缺少本地 JSZip 组件，无法安全校验 Word 文档');
   }
@@ -139,7 +163,7 @@ async function sanitizeDocxZipBlob(blob) {
   let totalXmlBytes = 0;
   const xmlFiles = [];
   zip.forEach((relPath, entry) => {
-    if (!entry.dir && /^word\/.*\.xml$/i.test(relPath)) {
+    if (!entry.dir && DOCX_XML_ENTRY_RE.test(relPath)) {
       xmlFiles.push({ relPath, entry });
     }
   });
@@ -151,8 +175,9 @@ async function sanitizeDocxZipBlob(blob) {
     if (remaining <= 0) {
       throw new Error('Word 文档解压后体积超出安全上限，建议下载查看');
     }
-    const rawBytes = await readZipEntryWithLimit(entry, Math.min(MAX_DOCX_SINGLE_XML_BYTES, remaining));
+    const rawBytes = await readZipEntryWithLimit(entry, Math.min(MAX_DOCX_SINGLE_XML_BYTES, remaining), signal);
     totalXmlBytes += rawBytes.byteLength;
+    if (!/\.xml$/i.test(relPath) || !relPath.toLowerCase().startsWith('word/')) continue;
     const xml = xmlDecoder.decode(rawBytes);
     if (!xml.includes(':sym') && !xml.includes('<sym')) continue;
     const cleaned = xml.replace(
@@ -171,6 +196,12 @@ async function sanitizeDocxZipBlob(blob) {
   }
   if (!modified) return blob;
   return await zip.generateAsync({ type: 'blob' });
+}
+
+function isSafeDocxCssUrl(rawUrl) {
+  const compact = String(rawUrl || '').replace(/[\u0000-\u0020]+/g, '');
+  if (!compact) return false;
+  return /^(?:blob:|data:image\/(?!svg\+xml)[a-z0-9.+-]+;base64,)/i.test(compact);
 }
 
 /**
@@ -192,7 +223,10 @@ export function sanitizeDocxContainer(root) {
     }
     const cleanedCss = cssText
       .replace(/@import[^;]*;?/gi, '')
-      .replace(/url\(\s*(['"]?)\s*(?:https?:|\/\/|data:|javascript:)[^)]+\)/gi, 'none');
+      .replace(DOCX_CSS_URL_TOKEN_RE, (match, sq, dq, uq) => {
+        const val = sq ?? dq ?? uq ?? '';
+        return isSafeDocxCssUrl(val) ? match : 'none';
+      });
     if (cleanedCss !== cssText) {
       styleEl.textContent = cleanedCss;
     }
@@ -941,7 +975,7 @@ async function renderDocxPreview(file, mediaUrl, sessionId, signal) {
     shadowRoot.appendChild(shadowStyleBox);
     shadowRoot.appendChild(shadowBodyBox);
 
-    const safeBlob = await sanitizeDocxZipBlob(blob);
+    const safeBlob = await sanitizeDocxZipBlob(blob, signal);
     if (!isPreviewSessionActive(sessionId)) return;
 
     try {
@@ -1329,7 +1363,7 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
       const prevText = btn.textContent;
       btn.textContent = '提取中';
       try {
-        const entryBytes = await readZipEntryWithLimit(entry.zipEntry, MAX_ZIP_EXTRACT_BYTES);
+        const entryBytes = await readZipEntryWithLimit(entry.zipEntry, MAX_ZIP_EXTRACT_BYTES, signal);
         const entryBlob = new Blob([entryBytes]);
         const objUrl = URL.createObjectURL(entryBlob);
         const a = document.createElement('a');
@@ -1343,6 +1377,7 @@ async function renderZipPreview(file, mediaUrl, sessionId, signal) {
           try { URL.revokeObjectURL(objUrl); } catch (_) {}
         }, 60000);
       } catch (extractErr) {
+        if (extractErr?.name === 'AbortError' || signal?.aborted) return;
         showToast('提取失败：' + (extractErr?.message || '未知错误'), 'error');
       } finally {
         btn.disabled = false;

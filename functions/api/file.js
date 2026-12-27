@@ -232,7 +232,8 @@ async function handleGet(request, env, context) {
     method: 'GET',
   });
 
-  if (cache && !forceDownload) {
+  const ifRangeHeader = request.headers.get('If-Range');
+  if (cache && !forceDownload && !ifRangeHeader) {
     try {
       const cacheMatchReq = rangeHeader
         ? new Request(canonicalUrl.toString(), {
