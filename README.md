@@ -42,7 +42,7 @@
 │       └── pdfjs/                 # PDF.js v3.11.174 (pdf.min.js + pdf.worker.min.js)
 ├── functions/
 │   ├── s/
-│   │   └── [token].js             # 公开只读分享落地页与 ?dl=1 Range 直链下载（独立安全头）
+│   │   └── [token].js             # 公开只读单文件直链下载端点（独立严格安全头）
 │   └── api/
 │       ├── _middleware.js         # 全局鉴权、Fail-Closed、CSRF、CORS、安全响应头与 X-Request-Id
 │       ├── _utils.js              # 严格 Key 校验、域隔离 HMAC 会话/分享签名、Cookie、ETag 与结构化日志
@@ -157,9 +157,8 @@ node --test tests/*.test.mjs
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。绑定当前文件 ETag，返回免数据库 HMAC-SHA256 分享页与下载直链；免密公开模式（`ALLOW_PUBLIC_ACCESS='true'` 且无密码）返回 `403` |
-| `GET` / `HEAD` | `/s/<token>` | 公开访问：轻量毛玻璃落地页（`HEAD` 仅返回 HTML 响应头，均附加 `X-Robots-Tag: noindex, nofollow` 与 nonce CSP） |
-| `GET` / `HEAD` | `/s/<token>?dl=1[&inline=1]` | 公开只读直链下载（支持 `Range` `206` 与 `If-Range`）；高危类型及 `application/pdf` 均强制 `attachment` + 沙箱 CSP（仅显式安全图片/音视频/纯文本支持 `inline=1`）；原文件覆盖或链接过期返回 `410` |
+| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。绑定当前文件 ETag，返回单一免数据库 HMAC-SHA256 下载直链 `shareUrl`；免密公开模式（`ALLOW_PUBLIC_ACCESS='true'` 且无密码）返回 `403` |
+| `GET` / `HEAD` | `/s/<token>` | 公开只读直链下载（浏览器打开直接下载，支持 `Range` `206` 与严格 RFC 9110 `If-Range`）；统一强制 `attachment` + 沙箱 CSP + `X-Robots-Tag: noindex, nofollow`；过期或原文件被覆盖返回 `410`、删除返回 `404`（无脚本中文错误提示页） |
 
 ---
 

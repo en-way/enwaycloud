@@ -133,7 +133,6 @@ export async function onRequest(context) {
     const { token, exp } = await signShareToken({ key, etag }, env, ttlSeconds);
     const origin = new URL(request.url).origin;
     const sharePath = `/s/${token}`;
-    const downloadPath = `${sharePath}?dl=1`;
 
     logStructured('log', 'share.created', {
       requestId,
@@ -149,9 +148,7 @@ export async function onRequest(context) {
       etag,
       expiresAt: new Date(exp * 1000).toISOString(),
       sharePath,
-      downloadPath,
       shareUrl: `${origin}${sharePath}`,
-      downloadUrl: `${origin}${downloadPath}`,
     });
   } catch (err) {
     if (err && err.status === 400) {

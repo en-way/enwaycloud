@@ -105,42 +105,7 @@ export const MIME_MAP = {
   rar: 'application/x-rar-compressed',
 };
 
-// 公开分享链接仅允许显式安全 MIME 在线预览（移除 application/pdf 以兼容严格 sandbox CSP，杜绝白屏）
-const SAFE_INLINE_PREVIEW_MIMES = new Set([
-  'text/plain',
-  'image/jpeg',
-  'image/png',
-  'image/gif',
-  'image/webp',
-  'image/bmp',
-  'image/avif',
-  'image/x-icon',
-  'image/vnd.microsoft.icon',
-  'video/mp4',
-  'video/webm',
-  'video/ogg',
-  'video/quicktime',
-  'audio/mpeg',
-  'audio/wav',
-  'audio/ogg',
-  'audio/flac',
-  'audio/aac',
-  'audio/mp4',
-  'audio/webm',
-]);
-
 const VALID_CONTENT_TYPE_RE = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+(?:\s*;\s*charset=[a-z0-9_-]+)?$/i;
-
-/**
- * 判断 MIME 类型是否允许在公开分享链接中以 inline 方式预览（严禁高危可执行类型与前缀通配）
- * @param {string} contentType
- * @returns {boolean}
- */
-export function isSafeInlinePreviewMime(contentType) {
-  const baseMime = String(contentType || '').split(';')[0].trim().toLowerCase();
-  if (!baseMime || DANGEROUS_MIME_TYPES.has(baseMime)) return false;
-  return SAFE_INLINE_PREVIEW_MIMES.has(baseMime);
-}
 
 /**
  * 根据文件 key 推断安全的 Content-Type（优先扩展名白名单，防止历史脏元数据伪造 MIME）

@@ -1,6 +1,6 @@
 /**
  * public/js/actions/share.js
- * 单文件免数据库 HMAC 分享下载链接生成弹窗控制（支持多档有效期切换、防竞态与一键复制）
+ * 单文件免数据库 HMAC 下载直链生成弹窗控制（单一链接、打开即下载、多档有效期与一键复制）
  */
 
 import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js';
@@ -91,13 +91,9 @@ function syncTtlButtons() {
 }
 
 function clearShareOutputFields(placeholderText = '暂未生成') {
-  if (dom.sharePageInput) {
-    dom.sharePageInput.value = '';
-    dom.sharePageInput.placeholder = placeholderText;
-  }
-  if (dom.shareDownloadInput) {
-    dom.shareDownloadInput.value = '';
-    dom.shareDownloadInput.placeholder = placeholderText;
+  if (dom.shareUrlInput) {
+    dom.shareUrlInput.value = '';
+    dom.shareUrlInput.placeholder = placeholderText;
   }
   if (dom.shareOpenLink) {
     dom.shareOpenLink.href = '#';
@@ -112,14 +108,15 @@ function clearShareOutputFields(placeholderText = '暂未生成') {
 function setShareBusy(busy) {
   if (dom.shareStatus) {
     dom.shareStatus.hidden = !busy;
-    dom.shareStatus.textContent = busy ? '正在生成安全分享链接...' : '';
+    dom.shareStatus.textContent = busy ? '正在生成下载链接...' : '';
   }
   if (dom.shareResults) {
     dom.shareResults.classList.toggle('is-loading', busy);
     dom.shareResults.setAttribute('aria-busy', String(busy));
   }
-  if (dom.btnCopyShareUrl) dom.btnCopyShareUrl.disabled = busy || !dom.sharePageInput?.value;
-  if (dom.btnCopyDownloadUrl) dom.btnCopyDownloadUrl.disabled = busy || !dom.shareDownloadInput?.value;
+  if (dom.btnCopyShareUrl) {
+    dom.btnCopyShareUrl.disabled = busy || !dom.shareUrlInput?.value;
+  }
 }
 
 async function generateShareLink(file, ttlSeconds) {
@@ -155,18 +152,13 @@ async function generateShareLink(file, ttlSeconds) {
     }
 
     const safeShareUrl = validateSameOriginShareUrl(data.shareUrl);
-    const safeDownloadUrl = validateSameOriginShareUrl(data.downloadUrl || `${data.shareUrl}?dl=1`);
-    if (!safeShareUrl || !safeDownloadUrl) {
-      throw new Error('服务端返回了无效的分享链接格式');
+    if (!safeShareUrl) {
+      throw new Error('服务端返回了无效的下载链接格式');
     }
 
-    if (dom.sharePageInput) {
-      dom.sharePageInput.value = safeShareUrl;
-      dom.sharePageInput.placeholder = '暂未生成';
-    }
-    if (dom.shareDownloadInput) {
-      dom.shareDownloadInput.value = safeDownloadUrl;
-      dom.shareDownloadInput.placeholder = '暂未生成';
+    if (dom.shareUrlInput) {
+      dom.shareUrlInput.value = safeShareUrl;
+      dom.shareUrlInput.placeholder = '暂未生成';
     }
     if (dom.shareOpenLink) {
       dom.shareOpenLink.href = safeShareUrl;
@@ -180,7 +172,7 @@ async function generateShareLink(file, ttlSeconds) {
     if (seq !== shareRequestSeq || err?.name === 'AbortError') return;
     clearShareOutputFields('暂未生成');
     if (dom.shareError) {
-      dom.shareError.textContent = err?.message || '生成分享链接失败，请重试';
+      dom.shareError.textContent = err?.message || '生成下载链接失败，请重试';
       dom.shareError.hidden = false;
     }
   } finally {
@@ -243,11 +235,7 @@ dom.shareTtlGroup?.addEventListener('click', e => {
 });
 
 dom.btnCopyShareUrl?.addEventListener('click', () => {
-  copyText(dom.sharePageInput?.value || '', '已复制分享页链接');
-});
-
-dom.btnCopyDownloadUrl?.addEventListener('click', () => {
-  copyText(dom.shareDownloadInput?.value || '', '已复制下载直链');
+  copyText(dom.shareUrlInput?.value || '', '已复制下载链接');
 });
 
 dom.btnShareClose?.addEventListener('click', closeShareModal);
