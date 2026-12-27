@@ -14,6 +14,7 @@ import {
   escapeHtml,
   renderSvgIcon,
   renderFileBadge,
+  hasFullVirtualTree,
 } from './config.js';
 import { state, dom, syncBodyScrollLock } from './state.js';
 import { buildMediaUrl } from './api.js';
@@ -284,7 +285,7 @@ function collectSidebarFolderChildren() {
     }
   };
 
-  if (Array.isArray(state.allObjects)) {
+  if (hasFullVirtualTree(state)) {
     for (const obj of state.allObjects) {
       if (!obj?.key) continue;
       const idx = obj.key.lastIndexOf('/');

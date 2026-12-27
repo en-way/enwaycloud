@@ -67,27 +67,32 @@ export function saveDirCacheToStorage() {
 const STORAGE_PDF_PROGRESS_KEY = 'r2_pdf_progress_v1';
 const MAX_PDF_PROGRESS_ITEMS = 50;
 
-export const textPreviewCache = new Map(); // key -> { value: string, bytes: number } (LRU <= MAX_TEXT_CACHE_ITEMS & MAX_TEXT_CACHE_BYTES)
-export const heicPreviewCache = new Map(); // key -> ObjectUrl (LRU <= MAX_HEIC_CACHE_ITEMS)
-export const xlsxPreviewCache = new Map(); // key -> { value: ArrayBuffer, bytes: number } (LRU <= MAX_XLSX_CACHE_ITEMS & MAX_XLSX_CACHE_BYTES)
+export const textPreviewCache = new Map(); // key -> { value: string, bytes: number, version: string }
+export const heicPreviewCache = new Map(); // key -> { url: string, version: string }
+export const xlsxPreviewCache = new Map(); // key -> { value: ArrayBuffer, bytes: number, version: string }
 
 let textPreviewCacheBytes = 0;
 let xlsxPreviewCacheBytes = 0;
 
-export function getTextCache(key) {
+export function getTextCache(key, version = '') {
   if (!textPreviewCache.has(key)) return null;
   const entry = textPreviewCache.get(key);
+  const entryVer = (entry && typeof entry === 'object') ? (entry.version || '') : '';
+  if (version && entryVer !== version) {
+    deleteTextCache(key);
+    return null;
+  }
   textPreviewCache.delete(key);
   textPreviewCache.set(key, entry);
   return typeof entry === 'string' ? entry : entry.value;
 }
 
-export function setTextCache(key, text) {
+export function setTextCache(key, text, version = '') {
   if (typeof text !== 'string') return;
   const bytes = text.length * 2;
   if (bytes > MAX_TEXT_CACHE_BYTES) return;
   deleteTextCache(key);
-  textPreviewCache.set(key, { value: text, bytes });
+  textPreviewCache.set(key, { value: text, bytes, version: version || '' });
   textPreviewCacheBytes += bytes;
   while (textPreviewCache.size > MAX_TEXT_CACHE_ITEMS || textPreviewCacheBytes > MAX_TEXT_CACHE_BYTES) {
     const oldestKey = textPreviewCache.keys().next().value;
@@ -108,20 +113,25 @@ export function clearTextCache() {
   textPreviewCacheBytes = 0;
 }
 
-export function getXlsxCache(key) {
+export function getXlsxCache(key, version = '') {
   if (!xlsxPreviewCache.has(key)) return null;
   const entry = xlsxPreviewCache.get(key);
+  const entryVer = (entry && !(entry instanceof ArrayBuffer)) ? (entry.version || '') : '';
+  if (version && entryVer !== version) {
+    deleteXlsxCache(key);
+    return null;
+  }
   xlsxPreviewCache.delete(key);
   xlsxPreviewCache.set(key, entry);
   return entry instanceof ArrayBuffer ? entry : entry.value;
 }
 
-export function setXlsxCache(key, buffer) {
+export function setXlsxCache(key, buffer, version = '') {
   if (!(buffer instanceof ArrayBuffer)) return;
   const bytes = buffer.byteLength || 0;
   if (bytes > MAX_XLSX_CACHE_BYTES) return;
   deleteXlsxCache(key);
-  xlsxPreviewCache.set(key, { value: buffer, bytes });
+  xlsxPreviewCache.set(key, { value: buffer, bytes, version: version || '' });
   xlsxPreviewCacheBytes += bytes;
   while (xlsxPreviewCache.size > MAX_XLSX_CACHE_ITEMS || xlsxPreviewCacheBytes > MAX_XLSX_CACHE_BYTES) {
     const oldestKey = xlsxPreviewCache.keys().next().value;
@@ -192,25 +202,32 @@ export function setPdfProgress(key, pageNum) {
   } catch (_) {}
 }
 
-export function getHeicCache(key) {
+export function getHeicCache(key, version = '') {
   if (!heicPreviewCache.has(key)) return null;
-  const url = heicPreviewCache.get(key);
+  const entry = heicPreviewCache.get(key);
+  const url = typeof entry === 'string' ? entry : entry?.url;
+  const entryVer = typeof entry === 'string' ? '' : (entry?.version || '');
+  if (!url || (version && entryVer !== version)) {
+    revokeHeicCacheKey(key);
+    return null;
+  }
   // 命中后移至队尾维持 LRU 顺序
   heicPreviewCache.delete(key);
-  heicPreviewCache.set(key, url);
+  heicPreviewCache.set(key, entry);
   return url;
 }
 
-export function setHeicCache(key, objectUrl) {
+export function setHeicCache(key, objectUrl, version = '') {
   if (!objectUrl) return;
   if (heicPreviewCache.has(key)) {
-    const old = heicPreviewCache.get(key);
-    if (old && old !== objectUrl) {
-      try { URL.revokeObjectURL(old); } catch (_) {}
+    const oldEntry = heicPreviewCache.get(key);
+    const oldUrl = typeof oldEntry === 'string' ? oldEntry : oldEntry?.url;
+    if (oldUrl && oldUrl !== objectUrl) {
+      try { URL.revokeObjectURL(oldUrl); } catch (_) {}
     }
     heicPreviewCache.delete(key);
   }
-  heicPreviewCache.set(key, objectUrl);
+  heicPreviewCache.set(key, { url: objectUrl, version: version || '' });
   while (heicPreviewCache.size > MAX_HEIC_CACHE_ITEMS) {
     const oldestKey = heicPreviewCache.keys().next().value;
     revokeHeicCacheKey(oldestKey);
@@ -218,16 +235,20 @@ export function setHeicCache(key, objectUrl) {
 }
 
 export function revokeHeicCacheKey(key) {
-  const url = heicPreviewCache.get(key);
+  const entry = heicPreviewCache.get(key);
+  const url = typeof entry === 'string' ? entry : entry?.url;
   if (url) {
     try { URL.revokeObjectURL(url); } catch (_) {}
-    heicPreviewCache.delete(key);
   }
+  heicPreviewCache.delete(key);
 }
 
 export function clearHeicCache() {
-  for (const url of heicPreviewCache.values()) {
-    try { URL.revokeObjectURL(url); } catch (_) {}
+  for (const entry of heicPreviewCache.values()) {
+    const url = typeof entry === 'string' ? entry : entry?.url;
+    if (url) {
+      try { URL.revokeObjectURL(url); } catch (_) {}
+    }
   }
   heicPreviewCache.clear();
 }

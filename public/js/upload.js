@@ -1,6 +1,6 @@
 /**
  * public/js/upload.js
- * 文件上传队列、50MB 分块并发上传、随时取消上传与 R2 孤儿分块回收
+ * 文件上传队列、10MB 分块并发上传、随时取消上传与 R2 孤儿分块回收
  */
 
 import {
@@ -233,14 +233,16 @@ async function uploadFile(item) {
   const targetPrefix = item.targetPrefix ?? state.currentPrefix;
   const key = targetPrefix + item.name;
   try {
-    const etag = item.size >= MULTIPART_THRESHOLD
+    const result = item.size >= MULTIPART_THRESHOLD
       ? await uploadMultipart(item, key)
       : await uploadSimple(item, key);
     if (item.status === 'canceled') return;
     item.status = 'done';
     item.progress = 100;
     showToast(`${item.name} 上传成功`, 'success');
-    optimisticAddFile(key, item.size, item.file.type, etag);
+    const savedKey = result?.key || key;
+    const savedEtag = result?.etag || null;
+    optimisticAddFile(savedKey, item.size, item.file.type, savedEtag);
   } catch (err) {
     if (item.status === 'canceled' || err.name === 'AbortError' || err.message === 'Upload aborted') {
       item.status = 'canceled';
@@ -309,11 +311,13 @@ async function uploadSimple(item, key) {
       if (item.status === 'canceled') return resolve(null);
       if (xhr.status >= 200 && xhr.status < 300) {
         let etag = null;
+        let savedKey = key;
         try {
           const data = JSON.parse(xhr.responseText || '{}');
           etag = data.etag || null;
+          if (typeof data.key === 'string' && data.key) savedKey = data.key;
         } catch (_) {}
-        resolve(etag);
+        resolve({ key: savedKey, etag });
       } else {
         if (xhr.status === 401) {
           window.dispatchEvent(new CustomEvent('auth:unauthorized'));
@@ -444,7 +448,10 @@ async function uploadMultipart(item, key) {
       throw new Error(d.error || '完成分块合并失败');
     }
     const completeData = await completeRes.json().catch(() => ({}));
-    return completeData?.etag || null;
+    return {
+      key: (typeof completeData?.key === 'string' && completeData.key) ? completeData.key : key,
+      etag: completeData?.etag || null,
+    };
   } catch (err) {
     apiFetch(
       `${API.file}?key=${encodeURIComponent(key)}&action=abortMultipart&uploadId=${encodeURIComponent(uploadId)}`,

@@ -269,18 +269,28 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       const data = await res.json();
 
       if (data.all) {
-        state.allObjects = data.objects || [];
-        state.isVirtualTree = !data.truncated;
+        const fetchedObjects = Array.isArray(data.objects) ? data.objects : [];
+        if (data.truncated) {
+          // 降级模式（桶对象 > 1000）：严禁保留半截 allObjects 以防删移操作误判漏子项
+          state.allObjects = fetchedObjects;
+          const vData = extractVirtualDir(prefix);
+          state.folders = vData ? vData.folders : [];
+          state.files = vData ? vData.files : [];
+          state.allObjects = null;
+          state.isVirtualTree = false;
+        } else {
+          state.allObjects = fetchedObjects;
+          state.isVirtualTree = true;
+          const vData = extractVirtualDir(prefix);
+          state.folders = vData ? vData.folders : [];
+          state.files = vData ? vData.files : [];
+        }
         bumpVirtualTreeVersion();
         saveVirtualTreeToStorage();
 
-        const vData = extractVirtualDir(prefix);
-        state.folders = vData ? vData.folders : [];
-        state.files = vData ? vData.files : [];
-
         const total = data.totalSize != null
           ? data.totalSize
-          : state.allObjects.reduce((acc, o) => acc + (o.size || 0), 0);
+          : fetchedObjects.reduce((acc, o) => acc + (o.size || 0), 0);
         updateStorageUI(total);
       } else {
         state.folders = data.folders || [];
