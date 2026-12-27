@@ -8,10 +8,7 @@ import {
   verifySessionToken,
   isExactEtagMatch,
 } from '../functions/api/_utils.js';
-import {
-  inferContentType,
-  isSafeInlinePreviewMime,
-} from '../functions/api/_file/mime.js';
+import { inferContentType } from '../functions/api/_file/mime.js';
 import { onRequest as shareApiOnRequest } from '../functions/api/share.js';
 import { onRequest as sharePublicOnRequest } from '../functions/s/[token].js';
 
@@ -82,17 +79,14 @@ describe('share token signing, verification & domain separation', () => {
     assert.equal(ok.payload.key, 'docs/a.pdf');
     assert.equal(ok.payload.etag, 'etag-1');
 
-    // Tamper signature
     const badSig = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
     assert.deepEqual(await verifyShareToken(badSig, TEST_ENV), { ok: false, reason: 'invalid' });
 
-    // Rotating password invalidates existing share tokens
     assert.deepEqual(
       await verifyShareToken(token, { ...TEST_ENV, DRIVE_PASSWORD: 'rotated-password' }),
       { ok: false, reason: 'invalid' }
     );
 
-    // Expired token
     const origNow = Date.now;
     try {
       Date.now = () => origNow() + 2 * 3600 * 1000;
@@ -160,7 +154,7 @@ describe('POST /api/share', () => {
     assert.equal(strTtlRes.status, 400);
 
     assert.deepEqual(
-      await verifyShareToken(`${'a'.repeat(2049)}.sig`, TEST_ENV),
+      await verifyShareToken(`${'a'.repeat(4097)}.sig`, TEST_ENV),
       { ok: false, reason: 'invalid' }
     );
 
@@ -174,7 +168,7 @@ describe('POST /api/share', () => {
     assert.equal(missingRes.status, 404);
   });
 
-  it('mints shareUrl and downloadUrl bound to authoritative R2 head ETag', async () => {
+  it('mints a single direct-download shareUrl bound to authoritative R2 head ETag', async () => {
     const bucket = makeMemoryBucket({
       'docs/hello.txt': { bytes: encoder.encode('hello world'), etag: 'auth-etag' },
     });
@@ -191,12 +185,14 @@ describe('POST /api/share', () => {
     assert.equal(data.success, true);
     assert.equal(data.etag, '"auth-etag"');
     assert.ok(data.shareUrl.startsWith('https://enwaycloud.0000075.xyz/s/'));
-    assert.equal(data.downloadUrl, `${data.shareUrl}?dl=1`);
+    assert.equal(data.shareUrl.includes('?dl='), false);
+    assert.equal('downloadUrl' in data, false);
+    assert.equal('downloadPath' in data, false);
   });
 });
 
-describe('GET/HEAD /s/[token]', () => {
-  it('renders XSS-safe landing page with nonce CSP and handles download, HEAD, and Range 206', async () => {
+describe('GET/HEAD /s/[token] direct download', () => {
+  it('downloads directly on GET, probes cleanly on HEAD, enforces attachment + sandbox CSP + X-Robots-Tag, and handles Range 206', async () => {
     const xssKey = 'files/<img src=x onerror=alert(1)>.txt';
     const content = encoder.encode('0123456789ABCDEF');
     const bucket = makeMemoryBucket({
@@ -204,47 +200,36 @@ describe('GET/HEAD /s/[token]', () => {
     });
     const { token } = await signShareToken({ key: xssKey, etag: 'e-xss' }, TEST_ENV, 3600);
 
-    // Landing page
-    const pageRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
-      params: { token },
-    });
-    assert.equal(pageRes.status, 200);
-    assert.match(pageRes.headers.get('Content-Security-Policy') || '', /script-src 'nonce-/);
-    assert.equal(pageRes.headers.get('X-Frame-Options'), 'DENY');
-    assert.equal(pageRes.headers.get('Cache-Control'), 'private, no-store');
-    const html = await pageRes.text();
-    assert.equal(html.includes('<img src=x'), false);
-    assert.equal(html.includes('&lt;img src=x onerror=alert(1)&gt;.txt'), true);
-    assert.equal(html.includes('?dl=1'), true);
-    assert.equal(html.includes('&amp;inline=1'), true);
-
-    // HEAD probe
+    // HEAD returns download headers with no body
     const headRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, { method: 'HEAD' }),
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, { method: 'HEAD' }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
       params: { token },
     });
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get('Content-Length'), '16');
     assert.equal(headRes.headers.get('Accept-Ranges'), 'bytes');
+    assert.equal(headRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.match(headRes.headers.get('Content-Disposition') || '', /^attachment;/);
     assert.equal(await headRes.text(), '');
 
-    // Direct download
+    // Direct GET downloads file immediately
     const dlRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`),
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
       params: { token },
     });
     assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.equal(dlRes.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(dlRes.headers.get('Cache-Control'), 'private, no-store');
     assert.match(dlRes.headers.get('Content-Disposition') || '', /^attachment;/);
     assert.equal(dlRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
     assert.equal(await dlRes.text(), '0123456789ABCDEF');
 
     // Range 206
     const rangeRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
         headers: { Range: 'bytes=4-7' },
       }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
@@ -255,55 +240,62 @@ describe('GET/HEAD /s/[token]', () => {
     assert.equal(await rangeRes.text(), '4567');
   });
 
-  it('forces attachment and sandbox CSP on dangerous HTML/SVG even when inline=1', async () => {
+  it('forces attachment and sandbox CSP on SVG/HTML/PDF', async () => {
     const bucket = makeMemoryBucket({
       'evil.svg': { bytes: encoder.encode('<svg onload=alert(1)>'), etag: 'e-svg' },
+      'doc.pdf': { bytes: encoder.encode('%PDF-1.4'), etag: 'e-pdf' },
     });
-    const { token } = await signShareToken({ key: 'evil.svg', etag: 'e-svg' }, TEST_ENV, 3600);
-
-    const pageRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
-      params: { token },
-    });
-    assert.equal((await pageRes.text()).includes('在线预览'), false);
-
-    const inlineRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1&inline=1`),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
-      params: { token },
-    });
-    assert.equal(inlineRes.status, 200);
-    assert.match(inlineRes.headers.get('Content-Disposition') || '', /^attachment;/);
-    assert.equal(inlineRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
+    for (const [key, etag] of [['evil.svg', 'e-svg'], ['doc.pdf', 'e-pdf']]) {
+      const { token } = await signShareToken({ key, etag }, TEST_ENV, 3600);
+      const res = await sharePublicOnRequest({
+        request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?inline=1`),
+        env: { ...TEST_ENV, R2_BUCKET: bucket },
+        params: { token },
+      });
+      assert.equal(res.status, 200);
+      assert.match(res.headers.get('Content-Disposition') || '', /^attachment;/);
+      assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
+    }
   });
 
-  it('returns 410 when file ETag changed (overwritten) and 404 when deleted', async () => {
+  it('returns scriptless error pages for 403/404/410/503 and empty body on HEAD errors', async () => {
     const bucket = makeMemoryBucket({
       'doc.pdf': { bytes: encoder.encode('v1'), etag: 'etag-v1' },
     });
     const { token } = await signShareToken({ key: 'doc.pdf', etag: 'etag-v1' }, TEST_ENV, 3600);
 
-    // Overwrite file -> new ETag
+    // Invalid token -> 403 scriptless HTML
+    const badRes = await sharePublicOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/s/invalid-token'),
+      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      params: { token: 'invalid-token' },
+    });
+    assert.equal(badRes.status, 403);
+    assert.equal(badRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.equal((badRes.headers.get('Content-Security-Policy') || '').includes('script-src'), false);
+    assert.equal((await badRes.text()).includes('分享链接无效'), true);
+
+    // Overwrite file -> 410
     bucket.map.set('doc.pdf', { bytes: encoder.encode('v2'), etag: 'etag-v2' });
-    const overwrittenPage = await sharePublicOnRequest({
+    const overwrittenRes = await sharePublicOnRequest({
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
       params: { token },
     });
-    assert.equal(overwrittenPage.status, 410);
+    assert.equal(overwrittenRes.status, 410);
 
-    const overwrittenDl = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`),
+    const overwrittenHead = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, { method: 'HEAD' }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
       params: { token },
     });
-    assert.equal(overwrittenDl.status, 410);
+    assert.equal(overwrittenHead.status, 410);
+    assert.equal(await overwrittenHead.text(), '');
 
     // Delete file -> 404
     bucket.map.delete('doc.pdf');
     const deletedRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`),
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
       params: { token },
     });
@@ -311,9 +303,8 @@ describe('GET/HEAD /s/[token]', () => {
   });
 });
 
-describe('PR #3 pre-release audit regressions', () => {
+describe('share audit regressions', () => {
   it('enforces canonical Base64URL, supports 1024B quoted key, and rejects wildcard ETag matching', async () => {
-    // 1. 1024-byte key full of quotes expands > 2048 chars when JSON-escaped; must round-trip under 4096 cap
     const quotedKey = 'a"'.repeat(512);
     assert.equal(encoder.encode(quotedKey).byteLength, 1024);
     const { token } = await signShareToken({ key: quotedKey, etag: 'e-long' }, TEST_ENV, 3600);
@@ -322,14 +313,12 @@ describe('PR #3 pre-release audit regressions', () => {
     assert.equal(verified.ok, true);
     assert.equal(verified.payload.key, quotedKey);
 
-    // 2. Non-canonical Base64URL rejected
     const [p, s] = token.split('.');
     assert.deepEqual(await verifyShareToken(`${p}.${s}=`, TEST_ENV), { ok: false, reason: 'invalid' });
     assert.deepEqual(await verifyShareToken(`${p}. ${s}`, TEST_ENV), { ok: false, reason: 'invalid' });
     assert.deepEqual(await verifyShareToken(`${p}+.${s}`, TEST_ENV), { ok: false, reason: 'invalid' });
     assert.deepEqual(await verifyShareToken(`${p}/${s}`, TEST_ENV), { ok: false, reason: 'invalid' });
 
-    // 3. Exact ETag check rejects '*' and comma lists
     assert.equal(isExactEtagMatch('*', 'etag-1'), false);
     assert.equal(isExactEtagMatch('etag-1, etag-2', 'etag-1'), false);
     assert.equal(isExactEtagMatch('etag-1', '"etag-1"'), true);
@@ -367,36 +356,30 @@ describe('PR #3 pre-release audit regressions', () => {
     assert.equal(bigRes.status, 413);
   });
 
-  it('disables PDF inline preview, validates spoofed MIME fallback, and matches HEAD/Range/If-Range/RFC5987', async () => {
-    assert.equal(isSafeInlinePreviewMime('application/pdf'), false);
-    assert.equal(isSafeInlinePreviewMime('image/png'), true);
-    assert.equal(isSafeInlinePreviewMime('image/svg+xml'), false);
-    assert.equal(isSafeInlinePreviewMime('image/custom+xml'), false);
+  it('validates spoofed MIME fallback, encodes RFC 5987 chars, handles 0-byte Range 416, and enforces strict RFC 9110 If-Range', async () => {
     assert.equal(inferContentType('noext', { contentType: 'text/html\r\nX-Evil: 1' }), 'application/octet-stream');
     assert.equal(inferContentType('feed.rss', {}), 'application/rss+xml');
 
+    let headCalls = 0;
+    const uploaded = new Date('2026-12-27T00:00:00Z');
     const fileKey = 'report (final)*1.pdf';
     const bucket = makeMemoryBucket({
-      [fileKey]: { bytes: encoder.encode('0123456789'), etag: 'etag-pdf' },
-      'empty.txt': { bytes: new Uint8Array(0), etag: 'etag-empty' },
+      [fileKey]: { bytes: encoder.encode('0123456789'), etag: 'etag-pdf', uploaded },
+      'empty.txt': { bytes: new Uint8Array(0), etag: 'etag-empty', uploaded },
     });
+    const origHead = bucket.head.bind(bucket);
+    bucket.head = async k => {
+      headCalls++;
+      return origHead(k);
+    };
+    const origHeadWrapped = bucket.head;
+
     const { token } = await signShareToken({ key: fileKey, etag: 'etag-pdf' }, TEST_ENV, 3600);
     const { token: emptyToken } = await signShareToken({ key: 'empty.txt', etag: 'etag-empty' }, TEST_ENV, 3600);
 
-    // HEAD without ?dl=1 matches HTML landing headers and includes X-Robots-Tag
-    const pageHead = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, { method: 'HEAD' }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
-      params: { token },
-    });
-    assert.equal(pageHead.status, 200);
-    assert.equal(pageHead.headers.get('Content-Type'), 'text/html; charset=utf-8');
-    assert.equal(pageHead.headers.get('X-Robots-Tag'), 'noindex, nofollow');
-    assert.equal(pageHead.headers.get('Content-Disposition'), null);
-
-    // HEAD ?dl=1 supports Range 206 and RFC 5987 encoding of '()*
+    // HEAD Range 206 + RFC 5987 encoding of '()*
     const dlHead = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
         method: 'HEAD',
         headers: { Range: 'bytes=2-5' },
       }),
@@ -408,29 +391,9 @@ describe('PR #3 pre-release audit regressions', () => {
     assert.equal(dlHead.headers.get('Content-Length'), '4');
     assert.match(dlHead.headers.get('Content-Disposition') || '', /filename\*=UTF-8''report%20%28final%29%2A1\.pdf/);
 
-    // PDF inline=1 still forces attachment
-    const pdfInline = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1&inline=1`),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
-      params: { token },
-    });
-    assert.equal(pdfInline.status, 200);
-    assert.match(pdfInline.headers.get('Content-Disposition') || '', /^attachment;/);
-
-    // If-Range mismatch downgrades to full 200
-    const ifRangeMismatch = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
-        headers: { Range: 'bytes=0-3', 'If-Range': '"stale-etag"' },
-      }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
-      params: { token },
-    });
-    assert.equal(ifRangeMismatch.status, 200);
-    assert.equal(await ifRangeMismatch.text(), '0123456789');
-
-    // 0-byte file Range returns 416 with bytes */0
+    // 0-byte file Range -> 416 bytes */0
     const zeroRange = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${emptyToken}?dl=1`, {
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${emptyToken}`, {
         headers: { Range: 'bytes=0-0' },
       }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
@@ -438,26 +401,12 @@ describe('PR #3 pre-release audit regressions', () => {
     });
     assert.equal(zeroRange.status, 416);
     assert.equal(zeroRange.headers.get('Content-Range'), 'bytes */0');
-  });
 
-  it('enforces strict RFC 9110 If-Range (weak ETag, future/loose dates, blank value) and skips extra head() without Range', async () => {
-    let headCalls = 0;
-    const uploaded = new Date('2026-12-27T00:00:00Z');
-    const bucket = makeMemoryBucket({
-      'weak.txt': { bytes: encoder.encode('0123456789'), etag: 'etag-w', uploaded },
-    });
-    const origHead = bucket.head.bind(bucket);
-    bucket.head = async k => {
-      headCalls++;
-      return origHead(k);
-    };
-    const origHeadWeak = bucket.head;
-    const { token } = await signShareToken({ key: 'weak.txt', etag: 'etag-w' }, TEST_ENV, 3600);
-
-    // 1. If-Range without Range must not perform an extra head()
+    // If-Range without Range skips extra head()
+    headCalls = 0;
     const noRangeRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
-        headers: { 'If-Range': '"etag-w"' },
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
+        headers: { 'If-Range': '"etag-pdf"' },
       }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
       params: { token },
@@ -465,10 +414,10 @@ describe('PR #3 pre-release audit regressions', () => {
     assert.equal(noRangeRes.status, 200);
     assert.equal(headCalls, 0);
 
-    // 2. Future HTTP-date, loose JS date string, and empty If-Range all downgrade to 200
-    for (const badIfRange of ['Wed, 01 Jan 2099 00:00:00 GMT', '2099', '   ']) {
+    // Stale, future, loose JS date, and blank If-Range all downgrade to 200
+    for (const badIfRange of ['"stale-etag"', 'Wed, 01 Jan 2099 00:00:00 GMT', '2099', '   ']) {
       const res = await sharePublicOnRequest({
-        request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+        request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
           headers: { Range: 'bytes=0-3', 'If-Range': badIfRange },
         }),
         env: { ...TEST_ENV, R2_BUCKET: bucket },
@@ -477,9 +426,9 @@ describe('PR #3 pre-release audit regressions', () => {
       assert.equal(res.status, 200, `expected 200 for If-Range=${JSON.stringify(badIfRange)}`);
     }
 
-    // 3. Exact IMF-fixdate match returns 206
+    // Exact IMF-fixdate match returns 206
     const exactDateRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
         headers: { Range: 'bytes=0-3', 'If-Range': uploaded.toUTCString() },
       }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
@@ -488,14 +437,14 @@ describe('PR #3 pre-release audit regressions', () => {
     assert.equal(exactDateRes.status, 206);
     assert.equal(await exactDateRes.text(), '0123');
 
-    // 4. Strong If-Range against weak current httpEtag downgrades to 200
+    // Strong If-Range against weak current httpEtag downgrades to 200
     bucket.head = async k => {
-      const h = await origHeadWeak(k);
-      return h ? { ...h, httpEtag: 'W/"etag-w"' } : null;
+      const h = await origHeadWrapped(k);
+      return h ? { ...h, httpEtag: 'W/"etag-pdf"' } : null;
     };
     const weakRes = await sharePublicOnRequest({
-      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?dl=1`, {
-        headers: { Range: 'bytes=0-3', 'If-Range': '"etag-w"' },
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
+        headers: { Range: 'bytes=0-3', 'If-Range': '"etag-pdf"' },
       }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
       params: { token },

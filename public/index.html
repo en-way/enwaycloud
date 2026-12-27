@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261227_06" />
+  <link rel="stylesheet" href="/style.css?v=20261227_07" />
   <link rel="modulepreload" href="/js/config.js" />
   <link rel="modulepreload" href="/js/state.js" />
   <link rel="modulepreload" href="/js/api.js" />
@@ -811,26 +811,18 @@
       <div id="share-results" class="share-results" aria-busy="false">
         <div class="share-section">
           <div class="share-label-row">
-            <label for="share-page-input" class="share-label">分享页链接（推荐发给微信/好友）</label>
-            <a id="share-open-link" class="share-open-link" href="#" target="_blank" rel="noopener noreferrer" hidden>在新标签页打开 ↗</a>
+            <label for="share-url-input" class="share-label">下载链接（浏览器打开即下载，支持断点续传）</label>
+            <a id="share-open-link" class="share-open-link" href="#" target="_blank" rel="noopener noreferrer" hidden>测试下载 ↗</a>
           </div>
           <div class="share-link-row">
-            <input type="text" id="share-page-input" class="input share-url-input" readonly placeholder="暂未生成" />
+            <input type="text" id="share-url-input" class="input share-url-input" readonly placeholder="暂未生成" />
             <button type="button" id="btn-copy-share-url" class="btn btn-primary btn-sm share-copy-btn" disabled>复制</button>
-          </div>
-        </div>
-
-        <div class="share-section">
-          <label for="share-download-input" class="share-label">下载直链（适合浏览器/curl/下载器）</label>
-          <div class="share-link-row">
-            <input type="text" id="share-download-input" class="input share-url-input" readonly placeholder="暂未生成" />
-            <button type="button" id="btn-copy-download-url" class="btn btn-secondary btn-sm share-copy-btn" disabled>复制</button>
           </div>
         </div>
       </div>
 
       <p id="share-expiry-text" class="share-expiry-text" hidden></p>
-      <p class="share-note">免数据库签名直链：仅对该文件当前版本有效。覆盖或删除文件、修改访问密码（或 SESSION_SECRET）后将自动失效。</p>
+      <p class="share-note">免数据库签名直链，打开即下载（微信内若无法下载，请点右上角「在浏览器打开」）。覆盖或删除文件、修改访问密码（或 SESSION_SECRET）后自动失效。</p>
 
       <div class="modal-actions">
         <button type="button" id="btn-share-done" class="btn btn-secondary">完成</button>
@@ -843,6 +835,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261227_06"></script>
+  <script type="module" src="/app.js?v=20261227_07"></script>
 </body>
 </html>
