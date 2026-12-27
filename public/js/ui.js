@@ -252,7 +252,63 @@ dom.typeNav?.addEventListener('click', e => {
   setTypeFilter(btn.dataset.type);
 });
 
+export function filterObjectsByQuery(items, rawQuery) {
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!q) return Array.isArray(items) ? items : [];
+  const terms = q.split(/\s+/).filter(Boolean);
+  return (Array.isArray(items) ? items : []).filter(item => {
+    const key = typeof item === 'string' ? item : (item?.key || '');
+    if (!key) return false;
+    const haystack = key.toLowerCase();
+    return terms.every(term => haystack.includes(term));
+  });
+}
+
+let searchDebounceTimer = null;
+
+export function setSearchQuery(query, { immediate = false } = {}) {
+  const next = String(query || '');
+  state.searchQuery = next;
+  if (dom.searchInput && dom.searchInput.value !== next) {
+    dom.searchInput.value = next;
+  }
+  if (dom.btnClearSearch) {
+    dom.btnClearSearch.hidden = !next.trim();
+  }
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+  }
+  const apply = () => {
+    state.selectedKeys.clear();
+    updateSelectionUI();
+    renderFileList();
+  };
+  if (immediate || !next.trim()) {
+    apply();
+  } else {
+    searchDebounceTimer = setTimeout(() => {
+      searchDebounceTimer = null;
+      apply();
+    }, 100);
+  }
+}
+
+dom.searchInput?.addEventListener('input', e => {
+  setSearchQuery(e.target.value || '');
+});
+
+dom.btnClearSearch?.addEventListener('click', () => {
+  setSearchQuery('', { immediate: true });
+  dom.searchInput?.focus();
+});
+
 dom.btnClearFilter?.addEventListener('click', () => {
+  if (state.searchQuery.trim()) {
+    state.searchQuery = '';
+    if (dom.searchInput) dom.searchInput.value = '';
+    if (dom.btnClearSearch) dom.btnClearSearch.hidden = true;
+  }
   setTypeFilter('all');
 });
 
@@ -317,20 +373,24 @@ export function renderSidebarTree() {
   }
   lastSidebarTreeSignature = nextSig;
 
-  const renderNodes = (parentPrefix, depth) => {
-    if (depth > 8) return '';
+  const MAX_TREE_DEPTH = 32;
+  const renderNodes = (parentPrefix, depth, visited = new Set([''])) => {
+    if (depth > MAX_TREE_DEPTH) return '';
     const children = Array.from(childrenMap.get(parentPrefix) || []).sort((a, b) =>
       getFileName(a.slice(0, -1)).localeCompare(getFileName(b.slice(0, -1)))
     );
     if (children.length === 0) return '';
 
     return children.map(folderPrefix => {
+      if (visited.has(folderPrefix)) return '';
+      const nextVisited = new Set(visited);
+      nextVisited.add(folderPrefix);
       const subChildren = childrenMap.get(folderPrefix);
       const hasChildren = Boolean(subChildren && subChildren.size > 0);
       const expanded = state.sidebarExpanded.has(folderPrefix);
       const isActive = state.typeFilter === 'all' && state.currentPrefix === folderPrefix;
       const label = getFileName(folderPrefix.slice(0, -1));
-      const indent = 10 + depth * 14;
+      const indent = 10 + Math.min(depth, 10) * 14;
 
       return `
         <div class="tree-node ${hasChildren && expanded ? 'is-expanded' : ''}" data-tree-node="${escapeHtml(folderPrefix)}" role="treeitem" aria-expanded="${hasChildren ? String(expanded) : 'false'}">
@@ -346,7 +406,7 @@ export function renderSidebarTree() {
             </button>
           </div>
           ${hasChildren
-            ? `<div class="tree-children" role="group"><div class="tree-children-inner">${renderNodes(folderPrefix, depth + 1)}</div></div>`
+            ? `<div class="tree-children" role="group"><div class="tree-children-inner">${renderNodes(folderPrefix, depth + 1, nextVisited)}</div></div>`
             : ''}
         </div>`;
     }).join('');
@@ -472,25 +532,47 @@ export function renderBreadcrumb(prefix) {
 
 // ─── 视图数据过滤与排序 ────────────────────────────────────────────────────────
 function getDisplayedItems() {
-  if (state.typeFilter === 'all' || !Array.isArray(state.allObjects)) {
+  const query = (state.searchQuery || '').trim();
+  const hasType = state.typeFilter !== 'all' && Array.isArray(state.allObjects);
+  const canGlobalSearch = hasFullVirtualTree(state);
+
+  if (!query && !hasType) {
     return {
       folders: state.folders,
       files: state.files,
       isFiltered: false,
+      searchScope: null,
     };
   }
-  const matched = state.allObjects.filter(
-    obj => obj?.key && !obj.key.endsWith('/') && getFileCategory(obj.key) === state.typeFilter
-  );
+
+  if (query && !canGlobalSearch) {
+    const matchedFolders = hasType ? [] : filterObjectsByQuery(state.folders, query);
+    const matchedFiles = filterObjectsByQuery(state.files, query);
+    return {
+      folders: matchedFolders,
+      files: matchedFiles,
+      isFiltered: true,
+      searchScope: 'dir',
+    };
+  }
+
+  let matched = (state.allObjects || []).filter(obj => obj?.key && !obj.key.endsWith('/'));
+  if (hasType) {
+    matched = matched.filter(obj => getFileCategory(obj.key) === state.typeFilter);
+  }
+  if (query) {
+    matched = filterObjectsByQuery(matched, query);
+  }
   return {
     folders: [],
     files: matched,
     isFiltered: true,
+    searchScope: query ? 'all' : null,
   };
 }
 
 function getSortedItems() {
-  const { folders, files, isFiltered } = getDisplayedItems();
+  const { folders, files, isFiltered, searchScope } = getDisplayedItems();
   const { sortKey, sortDir } = state;
 
   const sortedFolders = [...folders].sort((a, b) => {
@@ -531,7 +613,7 @@ function getSortedItems() {
     return 0;
   });
 
-  return { sortedFolders, sortedFiles, isFiltered };
+  return { sortedFolders, sortedFiles, isFiltered, searchScope };
 }
 
 export function getCurrentOrderedFiles() {
@@ -575,12 +657,12 @@ export function updateSelectionUI() {
     dom.selectionCount.textContent = `已选择 ${count} 项`;
   }
 
-  // 统一安全排序：下载 → 移动 → 重命名 → 删除 | 取消（含文件夹自动切换为打包下载）
-  const hasSelectedFolder = Array.from(state.selectedKeys).some(k => k.endsWith('/'));
+  // 统一安全排序：下载 → 移动 → 重命名 → 删除 | 取消（含文件夹或 >=3 文件自动切换为打包下载）
+  const useZipDownload = Array.from(state.selectedKeys).some(k => k.endsWith('/')) || count >= 3;
   if (dom.btnBatchDownload) {
     dom.btnBatchDownload.disabled = !hasSelection;
-    dom.btnBatchDownload.title = hasSelectedFolder ? '打包为 ZIP 下载' : '下载勾选项';
-    if (hasSelectedFolder) {
+    dom.btnBatchDownload.title = useZipDownload ? '打包为 ZIP 下载' : '下载勾选项';
+    if (useZipDownload) {
       dom.textBatchDownload.textContent = count > 1 ? `打包下载 (${count})` : '打包下载';
     } else {
       dom.textBatchDownload.textContent = count > 1 ? `下载 (${count})` : '下载';
@@ -635,7 +717,11 @@ function syncEmptyHintCopy(hintEl, isFiltered) {
   if (!hintEl) return;
   const titleEl = hintEl.querySelector('.empty-title');
   const subEl = hintEl.querySelector('.empty-sub');
-  if (isFiltered) {
+  const query = (state.searchQuery || '').trim();
+  if (query) {
+    if (titleEl) titleEl.textContent = `未找到匹配「${query}」的文件`;
+    if (subEl) subEl.textContent = '可尝试更短的关键词，或按 Esc 清空搜索';
+  } else if (isFiltered) {
     const label = TYPE_FILTER_LABELS[state.typeFilter] || '该分类';
     if (titleEl) titleEl.textContent = `暂无「${label}」文件`;
     if (subEl) subEl.textContent = '可切换左侧其他分类，或返回目录浏览全部内容';
@@ -648,8 +734,9 @@ function syncEmptyHintCopy(hintEl, isFiltered) {
 let lastStaggerKey = '';
 
 export function renderFileList() {
-  const { sortedFolders, sortedFiles, isFiltered } = getSortedItems();
+  const { sortedFolders, sortedFiles, isFiltered, searchScope } = getSortedItems();
   const totalCount = sortedFolders.length + sortedFiles.length;
+  const query = (state.searchQuery || '').trim();
 
   renderTypeNav();
   renderSidebarTree();
@@ -661,7 +748,13 @@ export function renderFileList() {
     dom.filterBanner.hidden = !isFiltered;
     if (isFiltered) {
       const label = TYPE_FILTER_LABELS[state.typeFilter] || '';
-      dom.filterBannerText.textContent = `正在全盘筛选「${label}」· 共 ${sortedFiles.length} 个文件`;
+      if (query) {
+        const scopeLabel = searchScope === 'dir' ? '当前目录搜索' : '全盘搜索';
+        const typePart = state.typeFilter !== 'all' ? `（分类：${label}）` : '';
+        dom.filterBannerText.textContent = `正在${scopeLabel}「${query}」${typePart} · 命中 ${totalCount} 项`;
+      } else {
+        dom.filterBannerText.textContent = `正在全盘筛选「${label}」· 共 ${sortedFiles.length} 个文件`;
+      }
     }
   }
 
@@ -692,7 +785,7 @@ export function renderFileList() {
   renderedItemMap.clear();
 
   // 仅在切换目录、切换分类或切换视图模式时播放交错渐入，排序/单文件操作不重播闪烁
-  const staggerKey = `${state.currentPrefix}\x00${state.typeFilter}\x00${state.viewMode}`;
+  const staggerKey = `${state.currentPrefix}\x00${state.typeFilter}\x00${state.searchQuery}\x00${state.viewMode}`;
   const shouldAnimate = staggerKey !== lastStaggerKey;
   lastStaggerKey = staggerKey;
 
