@@ -19,8 +19,12 @@ import {
   SESSION_COOKIE_NAME,
 } from './_utils.js';
 
+function normalizeOrigin(raw) {
+  return String(raw || '').trim().replace(/\/+$/, '');
+}
+
 function getCorsHeaders(request, env) {
-  const allowedOrigin = (env.ALLOWED_ORIGIN || '').trim();
+  const allowedOrigin = normalizeOrigin(env.ALLOWED_ORIGIN);
   const origin = request.headers.get('Origin');
   if (!allowedOrigin || !origin || origin !== allowedOrigin) {
     return {};
@@ -29,7 +33,8 @@ function getCorsHeaders(request, env) {
     'Access-Control-Allow-Origin': allowedOrigin,
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Range, If-None-Match, If-Modified-Since, If-Match, If-Unmodified-Since, If-Range',
+    'Access-Control-Expose-Headers': 'Content-Range, ETag, Content-Length, Content-Disposition, X-Request-Id, Retry-After',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
   };
@@ -81,8 +86,10 @@ export async function onRequest(context) {
       status: 204,
       headers: {
         'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'no-referrer',
         'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+        'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
         ...(requestId ? { 'X-Request-Id': requestId } : {}),
         ...corsHeaders,
       },
@@ -92,7 +99,7 @@ export async function onRequest(context) {
   // 0. 同源 CSRF 纵深校验（保护所有修改型方法）
   if (method === 'POST' || method === 'PUT' || method === 'DELETE') {
     const origin = request.headers.get('Origin');
-    const allowedOrigin = (env.ALLOWED_ORIGIN || '').trim();
+    const allowedOrigin = normalizeOrigin(env.ALLOWED_ORIGIN);
     if (origin) {
       if (origin !== url.origin && (!allowedOrigin || origin !== allowedOrigin)) {
         return applyFinalHeaders(

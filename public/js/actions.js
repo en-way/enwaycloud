@@ -9,26 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261227_08';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_08';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261227_08';
+} from './config.js?v=20261227_09';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_09';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261227_09';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261227_08';
+} from './cache.js?v=20261227_09';
 import {
   updateSelectionUI,
-  updateRowsSelectionClass,
   clearSelection,
-} from './ui.js?v=20261227_08';
+} from './ui.js?v=20261227_09';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261227_08';
+} from './actions/zip.js?v=20261227_09';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -37,11 +36,11 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261227_08';
+} from './actions/mobile.js?v=20261227_09';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261227_08';
+} from './actions/share.js?v=20261227_09';
 
 export {
   deduplicateSelectedKeys,
@@ -114,6 +113,8 @@ dom.mkdirForm?.addEventListener('submit', async e => {
     return;
   }
 
+  const reqEpoch = state.authEpoch;
+  const reqPrefix = state.currentPrefix;
   dom.mkdirError.hidden = true;
   isCreatingDir = true;
   if (dom.btnMkdirSubmit) {
@@ -125,16 +126,20 @@ dom.mkdirForm?.addEventListener('submit', async e => {
     const res = await apiFetch(`${API.file}?key=${encodeURIComponent(key)}&action=mkdir`, {
       method: 'PUT',
     });
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     if (res.ok) {
       closeMkdirModal();
       showToast('文件夹创建成功', 'success');
-      optimisticAddFolder(key);
+      if (state.currentPrefix === reqPrefix) {
+        optimisticAddFolder(key);
+      }
     } else {
       const data = await res.json().catch(() => ({}));
       dom.mkdirError.textContent = data.error || '创建失败';
       dom.mkdirError.hidden = false;
     }
   } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     dom.mkdirError.textContent = '网络错误：' + err.message;
     dom.mkdirError.hidden = false;
   } finally {
@@ -173,12 +178,14 @@ function triggerBatchDownload() {
 
 let isDeletingBatch = false;
 
-export async function deleteSelected() {
+export async function deleteSelected(explicitKeys = null) {
   if (isDeletingBatch) return;
-  const count = state.selectedKeys.size;
+  const selected = Array.isArray(explicitKeys) && explicitKeys.length > 0
+    ? Array.from(new Set(explicitKeys))
+    : Array.from(state.selectedKeys);
+  const count = selected.length;
   if (count === 0) return;
 
-  const selected = Array.from(state.selectedKeys);
   const expandedKeySet = new Set(selected);
   let subItemCount = 0;
 
@@ -201,17 +208,20 @@ export async function deleteSelected() {
     ? `确定要删除已选中的 ${count} 个项目吗？（其中包含文件夹内的 ${subItemCount} 个子文件/对象，将一并彻底删除，此操作不可撤销）`
     : `确定要删除已选中的 ${count} 个项目吗？此操作无法撤销。`;
 
+  const reqEpoch = state.authEpoch;
   const confirmed = await showConfirm('确认删除', confirmMsg);
-  if (!confirmed) return;
+  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
 
   const allKeysToDelete = Array.from(expandedKeySet);
   isDeletingBatch = true;
   if (dom.btnBatchDelete) dom.btnBatchDelete.disabled = true;
   showToast(`正在删除 ${allKeysToDelete.length} 个对象...`, 'info');
 
+  const deletedKeysSoFar = [];
+  let totalDeleted = 0;
+
   try {
     const BATCH_LIMIT = 1000;
-    let totalDeleted = 0;
 
     for (let i = 0; i < allKeysToDelete.length; i += BATCH_LIMIT) {
       const chunk = allKeysToDelete.slice(i, i + BATCH_LIMIT);
@@ -223,18 +233,26 @@ export async function deleteSelected() {
           expandFolders: !hasFullVirtualTree(state),
         }),
       });
+      if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || '批量删除失败');
       }
       const data = await res.json().catch(() => ({}));
-      totalDeleted += (data.deletedCount || chunk.length);
+      const batchDeleted = Array.isArray(data.deletedKeys) ? data.deletedKeys : chunk;
+      deletedKeysSoFar.push(...batchDeleted);
+      totalDeleted += (data.deletedCount || batchDeleted.length);
     }
 
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast(`成功删除 ${totalDeleted} 个对象`, 'success');
-    optimisticRemoveItems(allKeysToDelete);
+    optimisticRemoveItems(deletedKeysSoFar);
   } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    if (deletedKeysSoFar.length > 0) {
+      optimisticRemoveItems(deletedKeysSoFar);
+    }
     showToast('批量删除异常：' + err.message, 'error');
   } finally {
     isDeletingBatch = false;
@@ -278,11 +296,46 @@ async function executeChunkedMove(items, defaultError = '移动失败') {
   return { results: allResults, movedCount };
 }
 
-let currentRenamingKey = null;
+async function expandFolderForMoveDegraded(fromKey, toKey) {
+  const collected = [];
+  let cursor = null;
+  let page = 0;
+  do {
+    const url = `${API.files}?prefix=${encodeURIComponent(fromKey)}&recursive=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+    const res = await apiFetch(url);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || '展开待移动文件夹失败');
+    }
+    for (const f of (Array.isArray(data.files) ? data.files : [])) {
+      if (f?.key && f.key.startsWith(fromKey)) {
+        collected.push({ from: f.key, to: toKey + f.key.slice(fromKey.length) });
+      }
+    }
+    for (const emptyDir of (Array.isArray(data.emptyDirs) ? data.emptyDirs : [])) {
+      if (typeof emptyDir === 'string' && emptyDir.startsWith(fromKey)) {
+        collected.push({ from: emptyDir, to: toKey + emptyDir.slice(fromKey.length) });
+      }
+    }
+    cursor = data.truncated ? data.cursor : null;
+    page++;
+  } while (cursor && page < 5);
 
-export function openRenameModal() {
-  if (state.selectedKeys.size !== 1) return;
-  const key = Array.from(state.selectedKeys)[0];
+  if (cursor) {
+    throw new Error(`文件夹「${fromKey}」内对象数量超出单次展开上限，请进入子目录分批移动`);
+  }
+  if (!collected.some(item => item.from === fromKey)) {
+    collected.push({ from: fromKey, to: toKey });
+  }
+  return collected;
+}
+
+let currentRenamingKey = null;
+let isRenaming = false;
+
+export function openRenameModal(explicitKey = null) {
+  const key = explicitKey || (state.selectedKeys.size === 1 ? Array.from(state.selectedKeys)[0] : null);
+  if (!key) return;
   currentRenamingKey = key;
   const isFolder = key.endsWith('/');
   const curName = isFolder ? getFileName(key.slice(0, -1)) : getFileName(key);
@@ -311,7 +364,7 @@ export function closeRenameModal() {
 
 async function submitRename(e) {
   if (e) e.preventDefault();
-  if (!currentRenamingKey) return;
+  if (!currentRenamingKey || isRenaming) return;
 
   const key = currentRenamingKey;
   const isFolder = key.endsWith('/');
@@ -350,9 +403,9 @@ async function submitRename(e) {
       items = state.allObjects
         .filter(o => o.key.startsWith(key))
         .map(o => ({ from: o.key, to: toKey + o.key.slice(key.length) }));
-    }
-    if (items.length === 0) {
-      items = [{ from: key, to: toKey, expandFolder: !hasFullTree }];
+      if (items.length === 0) {
+        items = [{ from: key, to: toKey }];
+      }
     }
   } else {
     const parentPrefix = key.includes('/') ? key.slice(0, key.lastIndexOf('/') + 1) : '';
@@ -370,11 +423,18 @@ async function submitRename(e) {
     items = [{ from: key, to: toKey }];
   }
 
+  const reqEpoch = state.authEpoch;
+  isRenaming = true;
   dom.btnRenameSubmit.disabled = true;
   dom.btnRenameSubmit.textContent = '重命名中...';
 
   try {
+    if (isFolder && !hasFullTree) {
+      items = await expandFolderForMoveDegraded(key, toKey);
+      if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    }
     const { results } = await executeChunkedMove(items, '重命名失败');
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     const failedResults = results.filter(r => !r.success);
     const succeededResults = results.filter(r => r.success);
 
@@ -392,15 +452,17 @@ async function submitRename(e) {
     }
     closeRenameModal();
   } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     dom.renameError.textContent = err.message;
     dom.renameError.hidden = false;
   } finally {
+    isRenaming = false;
     dom.btnRenameSubmit.disabled = false;
     dom.btnRenameSubmit.textContent = '确认修改';
   }
 }
 
-dom.btnBatchRename?.addEventListener('click', openRenameModal);
+dom.btnBatchRename?.addEventListener('click', () => openRenameModal());
 dom.btnRenameCancel?.addEventListener('click', closeRenameModal);
 dom.renameForm?.addEventListener('submit', submitRename);
 dom.renameModal?.addEventListener('click', e => {
@@ -409,6 +471,8 @@ dom.renameModal?.addEventListener('click', e => {
 
 // ─── 文件与文件夹移动系统 (含同名冲突零成本拦截) ─────────────────────────────
 let selectedMoveDest = null;
+let currentMoveKeys = [];
+let isMoving = false;
 
 function getAllFolderPaths() {
   const folders = new Set();
@@ -451,9 +515,12 @@ function checkTargetExists(toKey, isFolder, destPrefix) {
   return false;
 }
 
-export function openMoveModal() {
-  if (state.selectedKeys.size === 0) return;
-  const selected = Array.from(state.selectedKeys);
+export function openMoveModal(explicitKeys = null) {
+  const selected = Array.isArray(explicitKeys) && explicitKeys.length > 0
+    ? Array.from(new Set(explicitKeys))
+    : Array.from(state.selectedKeys);
+  if (selected.length === 0) return;
+  currentMoveKeys = selected;
   selectedMoveDest = null;
 
   dom.moveSubtitle.textContent = `将移动选中的 ${selected.length} 个项目至目标目录`;
@@ -475,7 +542,7 @@ export function openMoveModal() {
 
   dom.moveQuotaTip.innerHTML = hasFullTree
     ? `💡 该操作将移动 ${totalFiles} 个对象（预计消耗 ${totalFiles} 次写入与约 ${totalFiles * 2} 次读取，额外 List 扫描为 0）`
-    : `💡 当前处于大桶降级模式，移动文件夹时后端将按前缀展开（受单次 500 项限制）`;
+    : `💡 当前处于大桶降级模式，移动文件夹时将自动展开列表并按 6 项分片安全移动`;
 
   const allFolders = getAllFolderPaths();
   let treeHtml = '';
@@ -533,16 +600,19 @@ export function openMoveModal() {
 export function closeMoveModal() {
   closeOverlayModal(dom.moveModal);
   selectedMoveDest = null;
+  currentMoveKeys = [];
 }
 
 async function submitMove() {
-  if (selectedMoveDest === null || state.selectedKeys.size === 0) return;
+  if (isMoving || selectedMoveDest === null || currentMoveKeys.length === 0) return;
   const destPrefix = selectedMoveDest;
-  const selected = Array.from(state.selectedKeys);
+  const selected = [...currentMoveKeys];
+  const reqEpoch = state.authEpoch;
 
-  const items = [];
   const mappings = [];
   const hasFullTree = hasFullVirtualTree(state);
+  const directItems = [];
+  const degradedFolders = [];
 
   for (const k of selected) {
     const isFolder = k.endsWith('/');
@@ -560,12 +630,15 @@ async function submitMove() {
 
       if (hasFullTree) {
         const subObjs = state.allObjects.filter(o => o.key.startsWith(k));
-        subObjs.forEach(o => {
-          items.push({ from: o.key, to: toKey + o.key.slice(k.length) });
-        });
-      }
-      if (!items.some(i => i.from.startsWith(k))) {
-        items.push({ from: k, to: toKey, expandFolder: !hasFullTree });
+        if (subObjs.length > 0) {
+          subObjs.forEach(o => {
+            directItems.push({ from: o.key, to: toKey + o.key.slice(k.length) });
+          });
+        } else {
+          directItems.push({ from: k, to: toKey });
+        }
+      } else {
+        degradedFolders.push({ from: k, to: toKey });
       }
     } else {
       const fileName = getFileName(k);
@@ -577,15 +650,24 @@ async function submitMove() {
       }
 
       mappings.push({ from: k, to: toKey, isFolder: false });
-      items.push({ from: k, to: toKey });
+      directItems.push({ from: k, to: toKey });
     }
   }
 
+  isMoving = true;
   dom.btnMoveConfirm.disabled = true;
   dom.btnMoveConfirm.textContent = '移动中...';
 
   try {
+    const items = [...directItems];
+    for (const df of degradedFolders) {
+      const expanded = await expandFolderForMoveDegraded(df.from, df.to);
+      if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+      items.push(...expanded);
+    }
+
     const { results } = await executeChunkedMove(items, '移动失败');
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
 
     const failedResults = results.filter(r => !r.success);
     const succeededResults = results.filter(r => r.success);
@@ -607,14 +689,16 @@ async function submitMove() {
     }
     closeMoveModal();
   } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast(err.message, 'error');
   } finally {
-    dom.btnMoveConfirm.disabled = false;
+    isMoving = false;
+    dom.btnMoveConfirm.disabled = selectedMoveDest === null;
     dom.btnMoveConfirm.textContent = '确认移动';
   }
 }
 
-dom.btnBatchMove?.addEventListener('click', openMoveModal);
+dom.btnBatchMove?.addEventListener('click', () => openMoveModal());
 dom.btnMoveCancel?.addEventListener('click', closeMoveModal);
 dom.btnMoveConfirm?.addEventListener('click', submitMove);
 dom.moveModal?.addEventListener('click', e => {
@@ -653,22 +737,13 @@ export async function runSingleItemAction(action, key, providedEntry = null) {
       }
       break;
     case 'rename':
-      state.selectedKeys = new Set([entry.key]);
-      updateSelectionUI();
-      updateRowsSelectionClass();
-      openRenameModal();
+      openRenameModal(entry.key);
       break;
     case 'move':
-      state.selectedKeys = new Set([entry.key]);
-      updateSelectionUI();
-      updateRowsSelectionClass();
-      openMoveModal();
+      openMoveModal([entry.key]);
       break;
     case 'delete':
-      state.selectedKeys = new Set([entry.key]);
-      updateSelectionUI();
-      updateRowsSelectionClass();
-      await deleteSelected();
+      await deleteSelected([entry.key]);
       break;
     default:
       break;

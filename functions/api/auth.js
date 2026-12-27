@@ -13,6 +13,7 @@ import {
   signSessionToken,
   buildSessionCookie,
   buildClearSessionCookie,
+  readTextWithLimit,
   DEFAULT_SESSION_TTL,
 } from './_utils.js';
 
@@ -36,9 +37,29 @@ export function normalizeIpForRateLimit(rawIp) {
   if (!ip.includes(':')) return ip;
   const ipv4PortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
   if (ipv4PortMatch) return ipv4PortMatch[1];
-  // IPv4-mapped IPv6 (e.g. ::ffff:1.2.3.4)
-  if (ip.startsWith('::ffff:') && ip.slice(7).includes('.')) {
-    return ip.slice(7);
+  // IPv4-mapped IPv6 with dotted IPv4 tail (e.g. ::ffff:1.2.3.4 or 0:0:0:0:0:ffff:1.2.3.4)
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon > 0 && ip.slice(lastColon + 1).includes('.')) {
+    const ipv4Tail = ip.slice(lastColon + 1);
+    const v6Prefix = ip.slice(0, lastColon);
+    const prefixParts = v6Prefix.split('::');
+    if (prefixParts.length <= 2) {
+      const hasDC = prefixParts.length === 2;
+      const head = prefixParts[0] ? prefixParts[0].split(':').filter(Boolean) : [];
+      const tail = hasDC ? (prefixParts[1] ? prefixParts[1].split(':').filter(Boolean) : []) : [];
+      const missing = hasDC ? 6 - head.length - tail.length : 0;
+      if (missing >= 0) {
+        const six = hasDC ? [...head, ...Array(missing).fill('0'), ...tail] : head;
+        if (
+          six.length === 6 &&
+          six.slice(0, 5).every(h => /^[0-9a-f]{1,4}$/.test(h) && parseInt(h, 16) === 0) &&
+          /^[0-9a-f]{1,4}$/.test(six[5]) &&
+          parseInt(six[5], 16) === 0xffff
+        ) {
+          return ipv4Tail;
+        }
+      }
+    }
   }
   const doubleColonParts = ip.split('::');
   if (doubleColonParts.length > 2) return ip;
@@ -52,6 +73,18 @@ export function normalizeIpForRateLimit(rawIp) {
     ? [...head, ...Array(missing).fill('0'), ...tail]
     : head;
   if (full.length !== 8) return ip;
+  // IPv4-mapped IPv6 in hex form (e.g. ::ffff:c000:0280 or 0:0:0:0:0:ffff:c000:0280)
+  if (
+    full.slice(0, 5).every(h => /^[0-9a-f]{1,4}$/.test(h) && parseInt(h, 16) === 0) &&
+    /^[0-9a-f]{1,4}$/.test(full[5]) &&
+    parseInt(full[5], 16) === 0xffff &&
+    /^[0-9a-f]{1,4}$/.test(full[6]) &&
+    /^[0-9a-f]{1,4}$/.test(full[7])
+  ) {
+    const hi = parseInt(full[6], 16);
+    const lo = parseInt(full[7], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
   const prefix = full.slice(0, 4).map(h => h.padStart(4, '0')).join(':');
   return `${prefix}::/64`;
 }
@@ -178,13 +211,20 @@ export async function onRequestPost(context) {
     return jsonResponse({ error: 'Payload Too Large', message: '登录请求体过大' }, 413);
   }
 
-  let body = null;
-  try {
-    const rawText = await request.text();
-    if (rlEncoder.encode(rawText).byteLength > MAX_AUTH_BODY_BYTES) {
+  const bodyRead = await readTextWithLimit(request, MAX_AUTH_BODY_BYTES);
+  if (!bodyRead.ok) {
+    if (bodyRead.reason === 'too_large') {
       return jsonResponse({ error: 'Payload Too Large', message: '登录请求体过大' }, 413);
     }
-    body = JSON.parse(rawText);
+    return jsonResponse({
+      error: 'Bad Request',
+      message: bodyRead.reason === 'invalid_utf8' ? '请求体不是有效的 UTF-8 编码' : '读取请求体失败',
+    }, 400);
+  }
+
+  let body = null;
+  try {
+    body = JSON.parse(bodyRead.text);
   } catch (_) {
     return jsonResponse({ error: 'Bad Request', message: '请求体必须为有效 JSON' }, 400);
   }

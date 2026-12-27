@@ -12,48 +12,13 @@ import {
   jsonResponse,
   logStructured,
   signShareToken,
+  readTextWithLimit,
   SHARE_DEFAULT_TTL_SECONDS,
   SHARE_MAX_TTL_SECONDS,
 } from './_utils.js';
 
 const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB
 const MIN_TTL_SECONDS = 60;
-const bodyDecoder = new TextDecoder();
-
-async function readTextWithLimit(request, maxBytes) {
-  if (!request.body || typeof request.body.getReader !== 'function') {
-    const text = await request.text();
-    if (new TextEncoder().encode(text).byteLength > maxBytes) {
-      return { ok: false, reason: 'too_large' };
-    }
-    return { ok: true, text };
-  }
-  const reader = request.body.getReader();
-  const chunks = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value) continue;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        try { await reader.cancel(); } catch (_) {}
-        return { ok: false, reason: 'too_large' };
-      }
-      chunks.push(value);
-    }
-  } finally {
-    try { reader.releaseLock(); } catch (_) {}
-  }
-  const merged = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, text: bodyDecoder.decode(merged) };
-}
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -82,12 +47,16 @@ export async function onRequest(context) {
     return jsonResponse({ error: '请求体过大' }, 413);
   }
 
-  let body = null;
-  try {
-    const readRes = await readTextWithLimit(request, MAX_JSON_BODY_BYTES);
-    if (!readRes.ok) {
+  const readRes = await readTextWithLimit(request, MAX_JSON_BODY_BYTES);
+  if (!readRes.ok) {
+    if (readRes.reason === 'too_large') {
       return jsonResponse({ error: '请求体过大' }, 413);
     }
+    return jsonResponse({ error: '请求体编码或读取失败' }, 400);
+  }
+
+  let body = null;
+  try {
     body = JSON.parse(readRes.text);
   } catch (_) {
     return jsonResponse({ error: '请求体必须为有效 JSON' }, 400);

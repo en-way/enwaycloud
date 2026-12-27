@@ -565,6 +565,10 @@ input[type="password"]::-ms-clear {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.topbar:has(.sort-menu:not([hidden])) {
+  z-index: 450;
+}
+
 .topbar-left {
   display: flex;
   align-items: center;
@@ -1778,6 +1782,10 @@ body.has-selection .floating-panels-stack {
   font-weight: 550;
   font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .upload-item-status.status-uploading { color: var(--accent); }
@@ -2959,6 +2967,11 @@ body.has-selection .fab-add {
   gap: 8px;
   min-width: 0;
   overflow: hidden;
+}
+
+.zip-entry-left > span {
+  min-width: 0;
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3244,7 +3257,7 @@ body.has-selection .fab-add {
     flex-direction: column;
     align-items: stretch;
     gap: 8px;
-    padding: 12px 12px calc(12px + env(safe-area-inset-bottom));
+    padding: 12px;
     border-radius: 18px;
     animation: selectionSlideUpMobile 0.24s var(--ease-out-expo) both;
   }
@@ -3268,7 +3281,7 @@ body.has-selection .fab-add {
   }
 
   body.has-selection .floating-panels-stack {
-    bottom: calc(136px + env(safe-area-inset-bottom));
+    bottom: calc(172px + env(safe-area-inset-bottom));
   }
 
   /* 弹窗自动转 Bottom Sheet */
@@ -3640,6 +3653,7 @@ body.has-selection .fab-add {
 
 .share-open-link {
   margin-bottom: 6px;
+  flex-shrink: 0;
   font-size: 12px;
   color: var(--accent);
   text-decoration: none;
@@ -3698,6 +3712,7 @@ body.has-selection .fab-add {
 .share-copy-btn {
   flex-shrink: 0;
   min-width: 58px;
+  height: 42px;
 }
 
 .share-status {

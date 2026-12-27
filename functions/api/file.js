@@ -22,6 +22,8 @@ import {
   jsonResponse,
   withHeaders,
   isEtagMatch,
+  isIfRangeSatisfied,
+  formatQuotedEtag,
   logStructured,
 } from './_utils.js';
 import { DANGEROUS_MIME_TYPES, MIME_MAP, inferContentType } from './_file/mime.js';
@@ -45,9 +47,37 @@ import {
 
 export { MIME_MAP, inferContentType };
 
+function evaluateConditionalPreconditions(request, etag, lastModifiedStr) {
+  const ifMatch = request.headers.get('If-Match');
+  if (ifMatch && etag && !isEtagMatch(ifMatch, etag)) {
+    return 412;
+  }
+  const ifUnmodSince = request.headers.get('If-Unmodified-Since');
+  if (!ifMatch && ifUnmodSince && lastModifiedStr) {
+    const condMs = Date.parse(ifUnmodSince);
+    const modMs = Date.parse(lastModifiedStr);
+    if (!Number.isNaN(condMs) && !Number.isNaN(modMs) && Math.floor(modMs / 1000) > Math.floor(condMs / 1000)) {
+      return 412;
+    }
+  }
+  const ifNoneMatch = request.headers.get('If-None-Match');
+  if (ifNoneMatch && etag && isEtagMatch(ifNoneMatch, etag)) {
+    return 304;
+  }
+  const ifModSince = request.headers.get('If-Modified-Since');
+  if (!ifNoneMatch && ifModSince && lastModifiedStr) {
+    const condMs = Date.parse(ifModSince);
+    const modMs = Date.parse(lastModifiedStr);
+    if (!Number.isNaN(condMs) && !Number.isNaN(modMs) && Math.floor(modMs / 1000) <= Math.floor(condMs / 1000)) {
+      return 304;
+    }
+  }
+  return 0;
+}
+
 /**
  * GET /api/file?key=xxx[&download=1]
- * 获取/预览/下载文件 (集成 Range 单次精确读取、ETag 304 协商缓存、XSS 沙箱头与 Cloudflare Edge 缓存)
+ * 获取/预览/下载文件 (集成 Range 单次精确读取、If-Range/304/412 条件校验、XSS 沙箱头与 Cloudflare Edge 缓存)
  */
 async function handleGet(request, env, context) {
   const requestId = getRequestId(context);
@@ -59,9 +89,10 @@ async function handleGet(request, env, context) {
   const key = keyCheck.key;
   const forceDownload = url.searchParams.get('download') === '1';
 
-  // 1. 规范化边缘缓存检查：剥离 ?auth= 与 ?v=，确保 purgeEdgeCache 按 key 精准清理
+  // 1. 规范化边缘缓存检查：剥离 ?v= 等非 key 参数，确保 purgeEdgeCache 按 key 精准清理
   //    同时对 Range 请求也先查 caches.default（Cloudflare 官方支持由缓存完整响应切片返回 206）
   const rangeHeader = request.headers.get('Range');
+  const ifRangeHeader = request.headers.get('If-Range');
   const versionParam = (url.searchParams.get('v') || '').trim();
   const clientCacheControl = (versionParam && !forceDownload)
     ? 'private, max-age=604800, immutable'
@@ -75,8 +106,7 @@ async function handleGet(request, env, context) {
     method: 'GET',
   });
 
-  const ifRangeHeader = request.headers.get('If-Range');
-  if (cache && !forceDownload && !ifRangeHeader) {
+  if (cache && !forceDownload && !(rangeHeader && ifRangeHeader)) {
     try {
       const cacheMatchReq = rangeHeader
         ? new Request(canonicalUrl.toString(), {
@@ -86,36 +116,53 @@ async function handleGet(request, env, context) {
         : cacheKey;
       const cachedResponse = await cache.match(cacheMatchReq);
       if (cachedResponse) {
+        const cachedEtag = formatQuotedEtag(cachedResponse.headers.get('ETag') || '');
+        const lastModified = cachedResponse.headers.get('Last-Modified');
         if (!rangeHeader) {
-          const cachedEtag = cachedResponse.headers.get('ETag') || '';
-          const ifNoneMatch = request.headers.get('If-None-Match');
-          if (ifNoneMatch && cachedEtag && isEtagMatch(ifNoneMatch, cachedEtag)) {
+          const condStatus = evaluateConditionalPreconditions(request, cachedEtag, lastModified);
+          if (condStatus === 304 || condStatus === 412) {
             if (cachedResponse.body && typeof cachedResponse.body.cancel === 'function') {
               const cancelPromise = cachedResponse.body.cancel().catch(() => {});
               if (context && typeof context.waitUntil === 'function') {
                 try { context.waitUntil(cancelPromise); } catch (_) {}
               }
             }
-            const lastModified = cachedResponse.headers.get('Last-Modified');
-            const notModHeaders = {
-              'ETag': cachedEtag,
-              'Cache-Control': clientCacheControl,
+            const condHeaders = {
+              ...(cachedEtag ? { 'ETag': cachedEtag } : {}),
+              'Cache-Control': condStatus === 304 ? clientCacheControl : 'private, no-store',
               'Accept-Ranges': 'bytes',
               'X-Content-Type-Options': 'nosniff',
+              ...(lastModified ? { 'Last-Modified': lastModified } : {}),
             };
-            if (lastModified) notModHeaders['Last-Modified'] = lastModified;
-            return new Response(null, { status: 304, headers: notModHeaders });
+            return new Response(null, { status: condStatus, headers: condHeaders });
           }
         }
-        return withHeaders(cachedResponse, { 'Cache-Control': clientCacheControl });
+        const finalCacheControl = (cachedResponse.status === 200 || cachedResponse.status === 206)
+          ? clientCacheControl
+          : 'private, no-store';
+        return withHeaders(cachedResponse, { 'Cache-Control': finalCacheControl });
       }
     } catch (_) {}
   }
 
+  let precheckedSize = null;
   try {
-    // 2. 原生透传 range 与 onlyIf 头（精确单次读取与 304 原生判定）
+    // 2. 若携带 Range + If-Range，先查 head 严格判定强 ETag / IMF-fixdate（R2 get 不自行处理 If-Range）
+    let useRange = Boolean(rangeHeader);
+    if (rangeHeader && ifRangeHeader) {
+      const meta = await env.R2_BUCKET.head(key);
+      if (!meta) {
+        return jsonResponse({ error: '文件不存在', key }, 404);
+      }
+      const metaEtag = formatQuotedEtag(meta.httpEtag || meta.etag || '');
+      precheckedSize = meta.size ?? 0;
+      if (!isIfRangeSatisfied(ifRangeHeader, metaEtag, meta.uploaded)) {
+        useRange = false;
+      }
+    }
+
     const object = await env.R2_BUCKET.get(key, {
-      range: request.headers,
+      range: useRange ? request.headers : undefined,
       onlyIf: request.headers,
     });
 
@@ -126,31 +173,34 @@ async function handleGet(request, env, context) {
     const contentType = inferContentType(key, object.httpMetadata || {});
     const baseMime = contentType.split(';')[0].trim().toLowerCase();
     const isDangerousMime = DANGEROUS_MIME_TYPES.has(baseMime);
-    const fileName = key.split('/').pop();
-    const etag = object.httpEtag || object.etag || '';
+    const fileName = key.split('/').pop() || 'file';
+    const etag = formatQuotedEtag(object.httpEtag || object.etag || '');
+    const lastModifiedStr = object.uploaded ? object.uploaded.toUTCString() : '';
 
-    // 3. 命中 HTTP 304 Not Modified: 当 onlyIf 前置条件满足（未修改）时，R2 返回无 body 的 R2Object
+    // 3. 命中条件请求：区分 412 Precondition Failed（If-Match/If-Unmodified-Since）与 304 Not Modified
     if (!object.body) {
-      const notModHeaders = {
-        'ETag': etag,
-        'Cache-Control': clientCacheControl,
+      const condStatus = evaluateConditionalPreconditions(request, etag, lastModifiedStr);
+      const status = condStatus === 412 ? 412 : 304;
+      const condHeaders = {
+        ...(etag ? { 'ETag': etag } : {}),
+        'Cache-Control': status === 304 ? clientCacheControl : 'private, no-store',
         'Accept-Ranges': 'bytes',
         'X-Content-Type-Options': 'nosniff',
+        ...(lastModifiedStr ? { 'Last-Modified': lastModifiedStr } : {}),
       };
-      if (object.uploaded) notModHeaders['Last-Modified'] = object.uploaded.toUTCString();
-      return new Response(null, { status: 304, headers: notModHeaders });
+      return new Response(null, { status, headers: condHeaders });
     }
 
     const headers = new Headers({
       'Content-Type': contentType,
       'Cache-Control': clientCacheControl,
-      'ETag': etag,
+      ...(etag ? { 'ETag': etag } : {}),
       'Accept-Ranges': 'bytes',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; sandbox",
     });
-    if (object.uploaded) {
-      headers.set('Last-Modified', object.uploaded.toUTCString());
+    if (lastModifiedStr) {
+      headers.set('Last-Modified', lastModifiedStr);
     }
 
     const safeAsciiName = fileName.replace(/[^\x20-\x7E]|["\\]/g, '_') || 'file';
@@ -169,7 +219,7 @@ async function handleGet(request, env, context) {
     }
 
     // 4. 处理 Range 206 Partial Content（防止 0 字节文件产生 bytes 0--1/0）
-    if (rangeHeader && object.range) {
+    if (useRange && object.range) {
       const totalSize = object.size ?? 0;
       const offset = typeof object.range.suffix === 'number'
         ? Math.max(0, totalSize - object.range.suffix)
@@ -185,6 +235,7 @@ async function handleGet(request, env, context) {
           status: 416,
           headers: {
             'Content-Range': `bytes */${totalSize}`,
+            'Cache-Control': 'private, no-store',
             'X-Content-Type-Options': 'nosniff',
           },
         });
@@ -200,29 +251,34 @@ async function handleGet(request, env, context) {
     headers.set('Content-Length', object.size.toString());
 
     // 写入 Cloudflare 边缘缓存（仅针对状态码 200、非 Range、非下载且 < 15MB 的常规文件）
-    if (cache && !rangeHeader && !forceDownload && object.size < MAX_EDGE_CACHE_BYTES && context && typeof context.waitUntil === 'function') {
+    if (cache && !useRange && !forceDownload && object.size < MAX_EDGE_CACHE_BYTES && context && typeof context.waitUntil === 'function') {
       const [clientBody, cacheBody] = object.body.tee();
       const cacheHeaders = new Headers(headers);
       cacheHeaders.set('Cache-Control', 'public, max-age=3600');
       const cacheResponse = new Response(cacheBody, { status: 200, headers: cacheHeaders });
       try {
-        context.waitUntil(cache.put(cacheKey, cacheResponse));
+        context.waitUntil(cache.put(cacheKey, cacheResponse).catch(() => {}));
       } catch (_) {}
       return new Response(clientBody, { status: 200, headers });
     }
 
     return new Response(object.body, { status: 200, headers });
   } catch (err) {
-    if (err && err.message && (err.message.includes('Range') || err.message.includes('range'))) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (rangeHeader && !(err instanceof RangeError) && /range\s*not\s*satisfiable|\b(range|unsatisfiable)\b/i.test(msg)) {
       return new Response('Range Not Satisfiable', {
         status: 416,
-        headers: { 'Content-Range': 'bytes */*' },
+        headers: {
+          'Content-Range': `bytes */${precheckedSize ?? '*'}`,
+          'Cache-Control': 'private, no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
     logStructured('error', 'file.get_failed', {
       requestId,
       key,
-      error: err instanceof Error ? err.message : String(err),
+      error: msg,
     });
     return jsonResponse({ error: '获取文件失败，请稍后重试' }, 500);
   }

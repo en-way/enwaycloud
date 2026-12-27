@@ -9,22 +9,99 @@ const DEFAULT_SESSION_TTL = 7 * 24 * 60 * 60; // 7 天
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const fatalDecoder = new TextDecoder('utf-8', { fatal: true });
+const IMF_FIXDATE_RE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
 /**
- * 规范化并清洗文件 Key (防止目录穿越与多重斜杠)
- * @param {string} key
+ * 流式限量读取请求体 UTF-8 文本，防止缺失/伪造 Content-Length 时内存被打爆
+ * @param {Request} request
+ * @param {number} maxBytes
+ * @returns {Promise<{ ok: true, text: string } | { ok: false, reason: 'too_large' | 'invalid_utf8' | 'read_error' }>}
+ */
+export async function readTextWithLimit(request, maxBytes) {
+  try {
+    if (!request.body || typeof request.body.getReader !== 'function') {
+      const text = await request.text();
+      if (encoder.encode(text).byteLength > maxBytes) {
+        return { ok: false, reason: 'too_large' };
+      }
+      return { ok: true, text };
+    }
+    const reader = request.body.getReader();
+    const chunks = [];
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          try { await reader.cancel(); } catch (_) {}
+          return { ok: false, reason: 'too_large' };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    try {
+      return { ok: true, text: fatalDecoder.decode(merged) };
+    } catch (_) {
+      return { ok: false, reason: 'invalid_utf8' };
+    }
+  } catch (_) {
+    return { ok: false, reason: 'read_error' };
+  }
+}
+
+/**
+ * 确保 ETag 响应头符合 RFC 9110 §8.8.3 带引号格式
+ * @param {string|null|undefined} etag
  * @returns {string}
  */
-export function sanitizeKey(key) {
-  if (!key || typeof key !== 'string') return '';
-  const raw = key
-    .replace(/[\x00-\x1f\x7f]/g, '')
-    .replace(/\\/g, '/')
-    .trim();
+export function formatQuotedEtag(etag) {
+  const raw = String(etag || '').trim();
   if (!raw) return '';
-  const trailingSlash = raw.endsWith('/');
-  const parts = raw.split('/').filter(p => p && p !== '..' && p !== '.');
-  if (parts.length === 0) return '';
-  return parts.join('/') + (trailingSlash ? '/' : '');
+  if (raw.startsWith('W/"') && raw.endsWith('"')) return raw;
+  if (raw.startsWith('"') && raw.endsWith('"')) return raw;
+  if (/^W\//i.test(raw)) {
+    const inner = raw.slice(2).trim().replace(/^"|"$/g, '');
+    return inner ? `W/"${inner}"` : '';
+  }
+  return `"${raw.replace(/^"|"$/g, '')}"`;
+}
+
+/**
+ * 严格判定 RFC 9110 §13.1.5 If-Range（仅双方均为强 ETag 或真实合法 IMF-fixdate 秒级精确匹配）
+ * @param {string|null|undefined} ifRangeHeader
+ * @param {string|null|undefined} currentEtag
+ * @param {Date|null|undefined} uploadedDate
+ * @returns {boolean}
+ */
+export function isIfRangeSatisfied(ifRangeHeader, currentEtag, uploadedDate) {
+  if (ifRangeHeader === null || ifRangeHeader === undefined) return true;
+  const val = String(ifRangeHeader).trim();
+  if (!val) return false;
+  if (val.startsWith('W/') || val.startsWith('"')) {
+    if (val.startsWith('W/') || !currentEtag) return false;
+    const rawCurrent = String(currentEtag).trim();
+    if (/^W\//i.test(rawCurrent)) return false;
+    return val === formatQuotedEtag(rawCurrent);
+  }
+  if (!IMF_FIXDATE_RE.test(val) || !uploadedDate) return false;
+  const condMs = Date.parse(val);
+  if (Number.isNaN(condMs)) return false;
+  // 校验真实日历日期（拒绝 31 Feb 等 V8 自动顺延日期）
+  if (new Date(condMs).toUTCString() !== val) return false;
+  return Math.floor(uploadedDate.getTime() / 1000) === Math.floor(condMs / 1000);
 }
 
 /**
@@ -411,15 +488,24 @@ export async function signSessionToken(env, ttlSeconds = DEFAULT_SESSION_TTL) {
  * @returns {Promise<boolean>}
  */
 export async function verifySessionToken(token, env) {
-  if (!token || typeof token !== 'string') return false;
+  if (!token || typeof token !== 'string' || token.length > 512) return false;
   const parts = token.split('.');
   if (parts.length !== 2) return false;
   const [payloadB64, sigB64] = parts;
-  if (!payloadB64 || !sigB64) return false;
+  if (
+    !payloadB64
+    || !sigB64
+    || !BASE64URL_RE.test(payloadB64)
+    || !BASE64URL_RE.test(sigB64)
+    || sigB64.length !== 43
+  ) {
+    return false;
+  }
 
   try {
     const key = await getHmacKey(env);
     const sigBytes = fromBase64Url(sigB64);
+    if (sigBytes.length !== 32 || toBase64Url(sigBytes) !== sigB64) return false;
     const valid = await crypto.subtle.verify(
       'HMAC',
       key,
@@ -428,8 +514,18 @@ export async function verifySessionToken(token, env) {
     );
     if (!valid) return false;
 
-    const payload = JSON.parse(decoder.decode(fromBase64Url(payloadB64)));
-    if (!payload || payload.v !== 1 || typeof payload.exp !== 'number' || payload.p === 'share') return false;
+    const payloadBytes = fromBase64Url(payloadB64);
+    if (toBase64Url(payloadBytes) !== payloadB64) return false;
+    const payload = JSON.parse(decoder.decode(payloadBytes));
+    if (
+      !payload
+      || payload.v !== 1
+      || typeof payload.exp !== 'number'
+      || !Number.isFinite(payload.exp)
+      || payload.p === 'share'
+    ) {
+      return false;
+    }
     return payload.exp > Math.floor(Date.now() / 1000);
   } catch (_) {
     return false;

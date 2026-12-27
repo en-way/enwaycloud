@@ -3,7 +3,7 @@
  * 删除、批量原子删除与并发移动/重命名处理器
  */
 
-import { validateAndNormalizeKey, jsonResponse, logStructured } from '../_utils.js';
+import { validateAndNormalizeKey, jsonResponse, logStructured, readTextWithLimit } from '../_utils.js';
 import { inferContentType } from './mime.js';
 import {
   MAX_JSON_BODY_BYTES,
@@ -13,6 +13,8 @@ import {
   purgeEdgeCache,
   listAllUnderPrefix,
 } from './common.js';
+
+const MAX_EXPANDED_MOVE_ITEMS = 6; // 与前端 MOVE_BATCH_SIZE 对齐，防止 expandFolder 在 Workers Free 上突破 50 子请求上限
 
 /**
  * DELETE /api/file?key=xxx
@@ -62,9 +64,19 @@ export async function handleBatchDelete(request, env, context) {
     return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
   }
 
+  const bodyRead = await readTextWithLimit(request, MAX_JSON_BODY_BYTES);
+  if (!bodyRead.ok) {
+    if (bodyRead.reason === 'too_large') {
+      return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
+    }
+    return jsonResponse({
+      error: bodyRead.reason === 'invalid_utf8' ? '请求体不是有效的 UTF-8 编码' : '读取请求体失败',
+    }, 400);
+  }
+
   let body = null;
   try {
-    body = await request.json();
+    body = JSON.parse(bodyRead.text);
   } catch (_) {
     return jsonResponse({ error: '请求体必须为有效 JSON' }, 400);
   }
@@ -151,9 +163,19 @@ export async function handleMove(request, env, context) {
     return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
   }
 
+  const bodyRead = await readTextWithLimit(request, MAX_JSON_BODY_BYTES);
+  if (!bodyRead.ok) {
+    if (bodyRead.reason === 'too_large') {
+      return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
+    }
+    return jsonResponse({
+      error: bodyRead.reason === 'invalid_utf8' ? '请求体不是有效的 UTF-8 编码' : '读取请求体失败',
+    }, 400);
+  }
+
   let body = null;
   try {
-    body = await request.json();
+    body = JSON.parse(bodyRead.text);
   } catch (_) {
     return jsonResponse({ error: '请求体必须为有效 JSON' }, 400);
   }
@@ -173,8 +195,9 @@ export async function handleMove(request, env, context) {
       return jsonResponse({ error: '单次移动最多支持 500 个项目，请分批操作' }, 400);
     }
 
-    // 若存在降级模式下的未展开文件夹（expandFolder=true），后端自动分页展开
+    // 若存在降级模式下的未展开文件夹（expandFolder=true），后端自动分页展开（严格限制在安全子请求预算内）
     const expandedItems = [];
+    let usedExpandFolder = false;
     for (const item of items) {
       if (!isPlainObject(item) || typeof item.from !== 'string' || typeof item.to !== 'string') {
         return jsonResponse({ error: 'items 中包含非法元素' }, 400);
@@ -197,6 +220,7 @@ export async function handleMove(request, env, context) {
       }
 
       if (item.expandFolder && fromKey.endsWith('/') && toKey.endsWith('/')) {
+        usedExpandFolder = true;
         const { objects: objs, truncated } = await listAllUnderPrefix(env.R2_BUCKET, fromKey);
         if (truncated) {
           return jsonResponse({ error: `文件夹「${fromKey}」内对象数量超出单次展开上限，请分批移动` }, 413);
@@ -213,13 +237,22 @@ export async function handleMove(request, env, context) {
               from: obj.key,
               to: dstCheck.key,
             });
-            if (expandedItems.length > 500) {
-              return jsonResponse({ error: '展开后的移动对象总数超过 500 个，请分批操作' }, 413);
+            if (expandedItems.length > MAX_EXPANDED_MOVE_ITEMS) {
+              return jsonResponse(
+                { error: `目录内对象超过单次安全移动上限（${MAX_EXPANDED_MOVE_ITEMS} 项），请先展开列表后分片移动` },
+                400
+              );
             }
           }
         }
       } else {
         expandedItems.push({ from: fromKey, to: toKey });
+      }
+      if (usedExpandFolder && expandedItems.length > MAX_EXPANDED_MOVE_ITEMS) {
+        return jsonResponse(
+          { error: `展开后的移动对象超过单次安全上限（${MAX_EXPANDED_MOVE_ITEMS} 项），请先展开列表后分片移动` },
+          400
+        );
       }
       if (expandedItems.length > 500) {
         return jsonResponse({ error: '展开后的移动对象总数超过 500 个，请分批操作' }, 413);
@@ -231,7 +264,7 @@ export async function handleMove(request, env, context) {
     const affectedCacheKeys = [];
     const copiedEntries = [];
 
-    // 预校验自包含目录移动、批内重复源/目标路径及交叉互换冲突（杜绝并发覆盖竞态）
+    // 预校验自包含目录移动、批内重复源/目标路径及交叉互换/链式冲突（无论是否 overwrite 均拒绝以防竞态丢失）
     const seenFromKeys = new Set();
     const seenToKeys = new Set();
     for (const item of validItems) {
@@ -245,11 +278,9 @@ export async function handleMove(request, env, context) {
       seenToKeys.add(item.to);
     }
 
-    if (allowOverwrite) {
-      for (const item of validItems) {
-        if (item.from !== item.to && seenFromKeys.has(item.to)) {
-          return jsonResponse({ error: '批内存在交叉源/目标路径（如 a→b 与 b→a），请分步执行以防覆盖丢失' }, 400);
-        }
+    for (const item of validItems) {
+      if (item.from !== item.to && seenFromKeys.has(item.to)) {
+        return jsonResponse({ error: '批内存在交叉源/目标路径（如 a→b 与 b→a），请分步执行以防覆盖丢失' }, 400);
       }
     }
 
@@ -262,12 +293,12 @@ export async function handleMove(request, env, context) {
         const toKey = item.to;
 
         if (!fromKey || !toKey || fromKey === toKey) {
-          results[idx] = { from: item.from, to: item.to, success: false, error: '无效的源路径或目标路径' };
+          results[idx] = { from: item.from, to: item.to, success: false, status: 400, error: '无效的源路径或目标路径' };
           continue;
         }
 
         if (fromKey.endsWith('/') !== toKey.endsWith('/')) {
-          results[idx] = { from: fromKey, to: toKey, success: false, error: '源路径与目标路径类型不一致' };
+          results[idx] = { from: fromKey, to: toKey, success: false, status: 400, error: '源路径与目标路径类型不一致' };
           continue;
         }
 
@@ -280,7 +311,7 @@ export async function handleMove(request, env, context) {
               if (dstExisting.body && typeof dstExisting.body.cancel === 'function') {
                 try { await dstExisting.body.cancel(); } catch (_) {}
               }
-              results[idx] = { from: fromKey, to: toKey, success: false, conflict: true, error: '目标路径已存在同名对象' };
+              results[idx] = { from: fromKey, to: toKey, success: false, status: 409, conflict: true, error: '目标路径已存在同名对象' };
               continue;
             }
           }
@@ -291,7 +322,7 @@ export async function handleMove(request, env, context) {
               results[idx] = { from: fromKey, to: toKey, success: true, virtualFolder: true };
               continue;
             }
-            results[idx] = { from: fromKey, to: toKey, success: false, error: '源文件不存在' };
+            results[idx] = { from: fromKey, to: toKey, success: false, status: 404, error: '源文件不存在' };
             continue;
           }
 
@@ -306,7 +337,7 @@ export async function handleMove(request, env, context) {
           };
           const putResult = await env.R2_BUCKET.put(toKey, objBody, putOptions);
           if (!allowOverwrite && putResult === null) {
-            results[idx] = { from: fromKey, to: toKey, success: false, conflict: true, error: '目标路径已存在同名对象（并发冲突）' };
+            results[idx] = { from: fromKey, to: toKey, success: false, status: 409, conflict: true, error: '目标路径已存在同名对象（并发冲突）' };
             continue;
           }
 
@@ -320,11 +351,12 @@ export async function handleMove(request, env, context) {
             toKey,
             error: itemErr instanceof Error ? itemErr.message : String(itemErr),
           });
-          results[idx] = { from: fromKey, to: toKey, success: false, error: '对象复制失败，请稍后重试' };
+          results[idx] = { from: fromKey, to: toKey, success: false, status: 500, error: '对象复制失败，请稍后重试' };
         }
       }
     }
 
+    let cleanupFailedKeys = [];
     const workerCount = Math.min(MOVE_CONCURRENCY, Math.max(1, validItems.length));
     try {
       await Promise.all(Array.from({ length: workerCount }, () => moveWorker()));
@@ -339,6 +371,7 @@ export async function handleMove(request, env, context) {
           try {
             await env.R2_BUCKET.delete(keysToDelete);
           } catch (delErr) {
+            cleanupFailedKeys = keysToDelete;
             logStructured('error', 'file.move_cleanup_delete_failed', {
               requestId,
               count: keysToDelete.length,
@@ -356,16 +389,20 @@ export async function handleMove(request, env, context) {
     const failedCount = results.length - movedCount;
 
     if (movedCount === 0 && failedCount > 0) {
-      const hasConflict = results.some(r => r && r.conflict);
+      const hasConflict = results.some(r => r && (r.conflict || r.status === 409));
+      const allBadRequest = results.every(r => !r || r.status === 400);
+      const hasServerErr = results.some(r => r && r.status === 500);
+      const httpStatus = hasConflict ? 409 : (allBadRequest ? 400 : (hasServerErr ? 500 : 404));
       return jsonResponse({
         success: false,
         error: results[0]?.error || '移动失败，未找到源对象',
         movedCount: 0,
+        failedCount,
         results,
-      }, hasConflict ? 409 : 404);
+      }, httpStatus);
     }
 
-    return jsonResponse({
+    const payload = {
       success: true,
       message: failedCount > 0
         ? `部分移动成功（成功 ${movedCount} 项，失败 ${failedCount} 项）`
@@ -373,7 +410,15 @@ export async function handleMove(request, env, context) {
       movedCount,
       failedCount,
       results,
-    });
+    };
+    if (cleanupFailedKeys.length > 0) {
+      const warning = `新副本已写入，但清理 ${cleanupFailedKeys.length} 个旧源对象失败，请检查并手动删除残留旧文件`;
+      payload.cleanupFailedKeys = cleanupFailedKeys;
+      payload.warning = warning;
+      payload.message = `${payload.message}（警告：${warning}）`;
+    }
+
+    return jsonResponse(payload);
   } catch (err) {
     logStructured('error', 'file.move_failed', {
       requestId,

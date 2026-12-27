@@ -16,10 +16,10 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261227_08';
-import { state, dom, $ } from './state.js?v=20261227_08';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20261227_08';
-import { optimisticAddFile } from './cache.js?v=20261227_08';
+} from './config.js?v=20261227_09';
+import { state, dom, $ } from './state.js?v=20261227_09';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20261227_09';
+import { optimisticAddFile } from './cache.js?v=20261227_09';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_CHUNK_RETRIES = 2;
@@ -131,39 +131,48 @@ dom.fileInput?.addEventListener('change', e => {
 });
 
 let dragCounter = 0;
+function resetDragOverlay() {
+  dragCounter = 0;
+  if (dom.dropOverlay) dom.dropOverlay.hidden = true;
+}
+
 document.addEventListener?.('dragenter', e => {
   if (dom.loginModal?.hidden === false) return;
+  if (!e.dataTransfer?.types?.includes('Files')) return;
   dragCounter++;
-  if (e.dataTransfer?.types?.includes('Files') && dom.dropOverlay) {
+  if (dom.dropOverlay) {
     dom.dropOverlay.hidden = false;
   }
 });
 
-document.addEventListener?.('dragleave', () => {
+document.addEventListener?.('dragleave', e => {
+  if (e.dataTransfer?.types && !e.dataTransfer.types.includes('Files')) return;
   dragCounter--;
   if (dragCounter <= 0) {
-    dragCounter = 0;
-    if (dom.dropOverlay) dom.dropOverlay.hidden = true;
+    resetDragOverlay();
   }
 });
 
-document.addEventListener?.('dragover', e => { e.preventDefault(); });
+document.addEventListener?.('dragend', resetDragOverlay);
+window.addEventListener?.('blur', resetDragOverlay);
+document.addEventListener?.('dragover', e => {
+  if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+});
 document.addEventListener?.('drop', e => {
   e.preventDefault();
-  dragCounter = 0;
-  if (dom.dropOverlay) dom.dropOverlay.hidden = true;
+  resetDragOverlay();
   if (dom.loginModal?.hidden === false) return;
   const files = Array.from(e.dataTransfer?.files || []);
   if (files.length) enqueueFiles(files);
 });
 
-window.addEventListener?.('auth:unauthorized', () => {
+function pauseActiveUploadsForAuth(reasonMessage) {
   uploadAuthEpoch++;
   queuePausedForAuth = true;
   for (const item of state.uploadQueue) {
     if (item.status === 'uploading') {
       item.status = 'paused';
-      item.error = '会话已过期，登录后自动续传或点击重试';
+      item.error = reasonMessage;
       item.explicitCancel = false;
       if (typeof item.abort === 'function') {
         try { item.abort(); } catch (_) {}
@@ -171,12 +180,42 @@ window.addEventListener?.('auth:unauthorized', () => {
       updateUploadItemUI(item);
     }
   }
+}
+
+window.addEventListener?.('auth:unauthorized', () => {
+  pauseActiveUploadsForAuth('会话已过期，登录后自动续传或点击重试');
+});
+
+window.addEventListener?.('auth:pause', () => {
+  pauseActiveUploadsForAuth('服务暂不可用，恢复后可重试');
 });
 
 window.addEventListener?.('auth:logout', () => {
   uploadAuthEpoch++;
   queuePausedForAuth = false;
+  // 尽力清理已记录或活跃的 R2 Multipart 碎片，防止登出后孤儿分片残留
+  const resumeMap = loadMultipartResumeMap();
+  const seenAbortKeys = new Set();
+  const tryAbort = (targetKey, uploadId) => {
+    if (!targetKey || !uploadId) return;
+    const dedup = `${targetKey}\0${uploadId}`;
+    if (seenAbortKeys.has(dedup)) return;
+    seenAbortKeys.add(dedup);
+    apiFetch(
+      `${API.file}?key=${encodeURIComponent(targetKey)}&action=abortMultipart&uploadId=${encodeURIComponent(uploadId)}`,
+      { method: 'DELETE' }
+    ).catch(() => {});
+  };
+  for (const entry of Object.values(resumeMap)) {
+    if (entry?.key && entry?.uploadId) {
+      tryAbort(entry.key, entry.uploadId);
+    }
+  }
   for (const item of state.uploadQueue) {
+    const itemKey = (item.targetPrefix ?? state.currentPrefix) + item.name;
+    if (item.uploadId) {
+      tryAbort(itemKey, item.uploadId);
+    }
     if (item.status === 'uploading' || item.status === 'pending' || item.status === 'paused') {
       item.status = 'canceled';
       item.explicitCancel = false;
@@ -313,6 +352,18 @@ export async function enqueueFiles(files) {
         return;
       }
       showToast(`已跳过 ${conflicts.length} 个同名文件，继续上传其余 ${toEnqueue.length} 个文件`, 'info');
+    }
+  }
+
+  // 若队列中已有同目标 key 的活跃任务，先取消旧任务防止并发覆盖踩踏
+  const enqueueKeySet = new Set(toEnqueue.map(e => e.key));
+  for (const existing of [...state.uploadQueue]) {
+    const existingKey = (existing.targetPrefix ?? state.currentPrefix) + existing.name;
+    if (
+      enqueueKeySet.has(existingKey) &&
+      (existing.status === 'pending' || existing.status === 'uploading' || existing.status === 'paused')
+    ) {
+      cancelUpload(existing.id);
     }
   }
 
@@ -728,6 +779,7 @@ async function uploadMultipart(item, key) {
     saved.uploadId.trim()
   ) {
     uploadId = saved.uploadId;
+    item.uploadId = uploadId;
     for (const p of saved.parts) {
       if (
         p &&
@@ -758,6 +810,7 @@ async function uploadMultipart(item, key) {
     }
     const created = await createRes.json();
     uploadId = created.uploadId;
+    item.uploadId = uploadId;
     if (item.status === 'canceled' || item.status === 'paused' || item.explicitCancel || abortController.signal.aborted) {
       if (uploadId) {
         apiFetch(

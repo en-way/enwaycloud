@@ -10,6 +10,8 @@
 import {
   verifyShareToken,
   isExactEtagMatch,
+  isIfRangeSatisfied,
+  formatQuotedEtag,
   logStructured,
 } from '../api/_utils.js';
 import { inferContentType } from '../api/_file/mime.js';
@@ -25,9 +27,6 @@ const BASE_SECURITY_HEADERS = {
 
 const ERROR_PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-
-const IMF_FIXDATE_RE =
-  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -47,7 +46,10 @@ function buildContentDisposition(fileName) {
 
 function parseByteRange(rangeHeader, totalSize) {
   if (!rangeHeader) return { ok: true, none: true };
-  const match = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+  const raw = String(rangeHeader).trim();
+  // RFC 9110 §14.2: 忽略未知 range 单位（如 items=0-5），回退完整 200
+  if (!/^bytes=/i.test(raw)) return { ok: true, none: true };
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(raw);
   if (!match) return { ok: false };
   const [, startStr, endStr] = match;
   if (!startStr && !endStr) return { ok: false };
@@ -66,26 +68,6 @@ function parseByteRange(rangeHeader, totalSize) {
   const end = endStr ? Math.min(totalSize - 1, Number(endStr)) : (totalSize - 1);
   if (!Number.isInteger(end) || end < start) return { ok: false };
   return { ok: true, none: false, offset: start, length: end - start + 1, end };
-}
-
-function isIfRangeSatisfied(ifRangeHeader, currentEtag, uploadedDate) {
-  if (ifRangeHeader === null || ifRangeHeader === undefined) return true;
-  const val = String(ifRangeHeader).trim();
-  if (!val) return false;
-  if (val.startsWith('W/') || val.startsWith('"')) {
-    // RFC 9110 §13.1.5: If-Range 仅允许双方均为强 ETag 且字面完全匹配
-    if (val.startsWith('W/') || !currentEtag) return false;
-    const rawCurrent = String(currentEtag).trim();
-    if (rawCurrent.startsWith('W/')) return false;
-    const quotedCurrent = (rawCurrent.startsWith('"') && rawCurrent.endsWith('"'))
-      ? rawCurrent
-      : `"${rawCurrent}"`;
-    return val === quotedCurrent;
-  }
-  if (!IMF_FIXDATE_RE.test(val) || !uploadedDate) return false;
-  const condMs = Date.parse(val);
-  if (Number.isNaN(condMs)) return false;
-  return Math.floor(uploadedDate.getTime() / 1000) === Math.floor(condMs / 1000);
 }
 
 function renderErrorPage(status, title, message, isHead = false) {
@@ -235,6 +217,7 @@ export async function onRequest(context) {
   const fileName = key.split('/').pop() || 'file';
   const rangeHeader = request.headers.get('Range');
   const ifRangeHeader = request.headers.get('If-Range');
+  let precheckedSize = null;
 
   try {
     if (isHead) {
@@ -242,7 +225,7 @@ export async function onRequest(context) {
       if (!obj) {
         return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。', true);
       }
-      const currentEtag = obj.httpEtag || obj.etag || '';
+      const currentEtag = formatQuotedEtag(obj.httpEtag || obj.etag || '');
       if (!isExactEtagMatch(expectedEtag, currentEtag)) {
         return renderErrorPage(410, '分享链接已失效', '该文件已被覆盖更新，请联系分享者重新生成。', true);
       }
@@ -285,11 +268,11 @@ export async function onRequest(context) {
       if (!meta) {
         return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。');
       }
-      const metaEtag = meta.httpEtag || meta.etag || '';
+      const metaEtag = formatQuotedEtag(meta.httpEtag || meta.etag || '');
       if (!isExactEtagMatch(expectedEtag, metaEtag)) {
         return renderErrorPage(410, '分享链接已失效', '该文件已被覆盖更新，为防错发旧链接已自动作废，请联系分享者重新生成。');
       }
-      const precheckedSize = meta.size ?? 0;
+      precheckedSize = meta.size ?? 0;
       if (!isIfRangeSatisfied(ifRangeHeader, metaEtag, meta.uploaded)) {
         useRange = false;
       } else {
@@ -300,6 +283,9 @@ export async function onRequest(context) {
             headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': `bytes */${precheckedSize}` },
           });
         }
+        if (parsed.none) {
+          useRange = false;
+        }
       }
     }
 
@@ -309,7 +295,7 @@ export async function onRequest(context) {
     if (!obj) {
       return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。');
     }
-    const currentEtag = obj.httpEtag || obj.etag || '';
+    const currentEtag = formatQuotedEtag(obj.httpEtag || obj.etag || '');
     if (!isExactEtagMatch(expectedEtag, currentEtag)) {
       if (obj.body && typeof obj.body.cancel === 'function') {
         try { await obj.body.cancel(); } catch (_) {}
@@ -357,10 +343,10 @@ export async function onRequest(context) {
     return new Response(obj.body, { status: 200, headers });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (rangeHeader && !(err instanceof RangeError) && /\b(range|unsatisfiable)\b/i.test(msg)) {
+    if (rangeHeader && !(err instanceof RangeError) && /range\s*not\s*satisfiable|\b(range|unsatisfiable)\b/i.test(msg)) {
       return new Response('Range Not Satisfiable', {
         status: 416,
-        headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': 'bytes */*' },
+        headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': `bytes */${precheckedSize ?? '*'}` },
       });
     }
     logStructured('error', 'share.download_failed', { requestId, key, error: msg });

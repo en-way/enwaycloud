@@ -3,19 +3,20 @@
  * 图片相册级预览（普通图片 + heic-to 解码 / 缩放旋转拖拽 / 左右切换 / 后台预解码）
  */
 
-import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js?v=20261227_08';
-import { dom } from '../state.js?v=20261227_08';
-import { apiFetch, buildMediaUrl, downloadFile } from '../api.js?v=20261227_08';
-import { getHeicCache, setHeicCache } from '../cache.js?v=20261227_08';
-import { getCurrentOrderedFiles } from '../ui.js?v=20261227_08';
-import { loadHeicToModule } from '../vendor-loader.js?v=20261227_08';
+import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js?v=20261227_09';
+import { dom } from '../state.js?v=20261227_09';
+import { apiFetch, buildMediaUrl, downloadFile } from '../api.js?v=20261227_09';
+import { getHeicCache, setHeicCache } from '../cache.js?v=20261227_09';
+import { getCurrentOrderedFiles } from '../ui.js?v=20261227_09';
+import { loadHeicToModule } from '../vendor-loader.js?v=20261227_09';
 import {
   previewSession,
   setPreviewCleanup,
   cancelHeicPrefetch,
   isPreviewSessionActive,
+  hasHigherModalOpen,
   renderPreviewFallback,
-} from './session.js?v=20261227_08';
+} from './session.js?v=20261227_09';
 
 function scheduleNextHeicPrefetch(gallery, currentIndex, sessionId, slideToken) {
   cancelHeicPrefetch();
@@ -169,7 +170,9 @@ export async function renderImageGallery(file, mediaUrl, sessionId, signal, onNa
 
   const onKeydown = e => {
     if (!isPreviewSessionActive(sessionId)) return;
-    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+    if (hasHigherModalOpen()) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
     if (e.key === 'ArrowLeft') goPrev();
     else if (e.key === 'ArrowRight') goNext();
   };
