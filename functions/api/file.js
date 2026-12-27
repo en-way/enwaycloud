@@ -17,10 +17,18 @@
  * POST   /api/file?action=move                          → 移动/重命名
  */
 
-import { sanitizeKey, isValidKeyByteLength, jsonResponse, withHeaders, isEtagMatch } from './_utils.js';
+import {
+  validateAndNormalizeKey,
+  jsonResponse,
+  withHeaders,
+  isEtagMatch,
+  logStructured,
+} from './_utils.js';
 
 const MAX_EDGE_CACHE_BYTES = 15 * 1024 * 1024; // 15 MB，防止 Workers 128MB 内存下 tee() 慢读 OOM
 const MAX_SIMPLE_PUT_BYTES = 100 * 1024 * 1024; // 普通 PUT 请求体硬上限 100 MB
+const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024; // 控制类 JSON 请求体上限 1 MB
+const MAX_EXPAND_PAGES = 5; // 降级模式目录展开分页上限（最多 5000 项）
 const MOVE_CONCURRENCY = 4;
 
 // 高危可执行 MIME 类型（强制 attachment + 沙箱 CSP，杜绝同源存储型 XSS）
@@ -43,8 +51,8 @@ const DANGEROUS_MIME_TYPES = new Set([
   'text/cache-manifest',
 ]);
 
-// MIME 类型映射表（根据文件扩展名推断）
-const MIME_MAP = {
+// MIME 类型映射表（根据文件扩展名推断，与前端 EXT_TYPE_MAP 保持对齐）
+export const MIME_MAP = {
   // 图片
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
   gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
@@ -52,7 +60,7 @@ const MIME_MAP = {
   tiff: 'image/tiff', heic: 'image/heic', heif: 'image/heif',
   // 视频
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime',
-  avi: 'video/x-msvideo', mkv: 'video/x-matroska',
+  avi: 'video/x-msvideo', mkv: 'video/x-matroska', flv: 'video/x-flv',
   // 音频
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg',
   flac: 'audio/flac', aac: 'audio/aac', m4a: 'audio/mp4',
@@ -66,6 +74,9 @@ const MIME_MAP = {
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   txt: 'text/plain; charset=utf-8',
   md: 'text/markdown; charset=utf-8',
+  ini: 'text/plain; charset=utf-8',
+  conf: 'text/plain; charset=utf-8',
+  toml: 'text/plain; charset=utf-8',
   html: 'text/html; charset=utf-8',
   htm: 'text/html; charset=utf-8',
   xhtml: 'application/xhtml+xml',
@@ -74,39 +85,59 @@ const MIME_MAP = {
   js: 'text/javascript; charset=utf-8',
   mjs: 'text/javascript; charset=utf-8',
   cjs: 'text/javascript; charset=utf-8',
+  jsx: 'text/javascript; charset=utf-8',
   ts: 'text/typescript; charset=utf-8',
+  tsx: 'text/typescript; charset=utf-8',
   json: 'application/json; charset=utf-8',
   xml: 'application/xml; charset=utf-8',
   yaml: 'text/yaml; charset=utf-8',
   yml: 'text/yaml; charset=utf-8',
   sh: 'text/x-sh; charset=utf-8',
+  bash: 'text/x-sh; charset=utf-8',
   py: 'text/x-python; charset=utf-8',
   go: 'text/x-go; charset=utf-8',
   rs: 'text/x-rust; charset=utf-8',
   java: 'text/x-java; charset=utf-8',
+  c: 'text/x-c; charset=utf-8',
+  h: 'text/x-c; charset=utf-8',
+  cpp: 'text/x-c++; charset=utf-8',
+  php: 'text/x-php; charset=utf-8',
+  rb: 'text/x-ruby; charset=utf-8',
+  swift: 'text/x-swift; charset=utf-8',
+  kt: 'text/x-kotlin; charset=utf-8',
+  sql: 'text/x-sql; charset=utf-8',
   log: 'text/plain; charset=utf-8',
   csv: 'text/csv; charset=utf-8',
   // 压缩包
   zip: 'application/zip',
   tar: 'application/x-tar',
   gz: 'application/gzip',
+  bz2: 'application/x-bzip2',
   '7z': 'application/x-7z-compressed',
   rar: 'application/x-rar-compressed',
 };
 
 /**
- * 根据文件 key 推断安全的 Content-Type（上传时不信任客户端声明）
+ * 根据文件 key 推断安全的 Content-Type（优先扩展名白名单，防止历史脏元数据伪造 MIME）
  * @param {string} key
  * @param {object} httpMetadata
  * @returns {string}
  */
-function inferContentType(key, httpMetadata = {}) {
-  if (httpMetadata.contentType) return httpMetadata.contentType;
+export function inferContentType(key, httpMetadata = {}) {
   const fileName = key.split('/').pop() || '';
   const dotIdx = fileName.lastIndexOf('.');
-  if (dotIdx <= 0) return 'application/octet-stream';
-  const ext = fileName.slice(dotIdx + 1).toLowerCase();
-  return MIME_MAP[ext] || 'application/octet-stream';
+  if (dotIdx > 0) {
+    const ext = fileName.slice(dotIdx + 1).toLowerCase();
+    if (MIME_MAP[ext]) return MIME_MAP[ext];
+  }
+  if (httpMetadata && typeof httpMetadata.contentType === 'string' && httpMetadata.contentType.trim()) {
+    return httpMetadata.contentType.trim();
+  }
+  return 'application/octet-stream';
+}
+
+function getRequestId(context) {
+  return context?.data?.requestId || '';
 }
 
 function isPlainObject(val) {
@@ -176,15 +207,17 @@ function purgeEdgeCache(context, requestUrl, keysOrKey) {
  * 获取/预览/下载文件 (集成 Range 单次精确读取、ETag 304 协商缓存、XSS 沙箱头与 Cloudflare Edge 缓存)
  */
 async function handleGet(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  const key = sanitizeKey(url.searchParams.get('key'));
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: true });
+  if (!keyCheck.ok) {
+    return jsonResponse({ error: keyCheck.error }, 400);
+  }
+  const key = keyCheck.key;
   const forceDownload = url.searchParams.get('download') === '1';
 
-  if (!key) {
-    return jsonResponse({ error: '缺少 key 参数' }, 400);
-  }
-
   // 1. 规范化边缘缓存检查：剥离 ?auth= 与 ?v=，确保 purgeEdgeCache 按 key 精准清理
+  //    同时对 Range 请求也先查 caches.default（Cloudflare 官方支持由缓存完整响应切片返回 206）
   const rangeHeader = request.headers.get('Range');
   const versionParam = (url.searchParams.get('v') || '').trim();
   const clientCacheControl = (versionParam && !forceDownload)
@@ -199,29 +232,36 @@ async function handleGet(request, env, context) {
     method: 'GET',
   });
 
-  if (cache && !rangeHeader && !forceDownload) {
+  if (cache && !forceDownload) {
     try {
-      const cachedResponse = await cache.match(cacheKey);
+      const cacheMatchReq = rangeHeader
+        ? new Request(canonicalUrl.toString(), {
+            method: 'GET',
+            headers: { Range: rangeHeader },
+          })
+        : cacheKey;
+      const cachedResponse = await cache.match(cacheMatchReq);
       if (cachedResponse) {
-        const cachedEtag = cachedResponse.headers.get('ETag') || '';
-        const ifNoneMatch = request.headers.get('If-None-Match');
-        if (ifNoneMatch && cachedEtag && isEtagMatch(ifNoneMatch, cachedEtag)) {
-          if (cachedResponse.body && typeof cachedResponse.body.cancel === 'function') {
-            const cancelPromise = cachedResponse.body.cancel().catch(() => {});
-            if (context && typeof context.waitUntil === 'function') {
-              try { context.waitUntil(cancelPromise); } catch (_) {}
+        if (!rangeHeader) {
+          const cachedEtag = cachedResponse.headers.get('ETag') || '';
+          const ifNoneMatch = request.headers.get('If-None-Match');
+          if (ifNoneMatch && cachedEtag && isEtagMatch(ifNoneMatch, cachedEtag)) {
+            if (cachedResponse.body && typeof cachedResponse.body.cancel === 'function') {
+              const cancelPromise = cachedResponse.body.cancel().catch(() => {});
+              if (context && typeof context.waitUntil === 'function') {
+                try { context.waitUntil(cancelPromise); } catch (_) {}
+              }
             }
-          }
-          return new Response(null, {
-            status: 304,
-            headers: {
+            const lastModified = cachedResponse.headers.get('Last-Modified');
+            const notModHeaders = {
               'ETag': cachedEtag,
               'Cache-Control': clientCacheControl,
-              'Last-Modified': cachedResponse.headers.get('Last-Modified') || '',
               'Accept-Ranges': 'bytes',
               'X-Content-Type-Options': 'nosniff',
-            },
-          });
+            };
+            if (lastModified) notModHeaders['Last-Modified'] = lastModified;
+            return new Response(null, { status: 304, headers: notModHeaders });
+          }
         }
         return withHeaders(cachedResponse, { 'Cache-Control': clientCacheControl });
       }
@@ -247,27 +287,27 @@ async function handleGet(request, env, context) {
 
     // 3. 命中 HTTP 304 Not Modified: 当 onlyIf 前置条件满足（未修改）时，R2 返回无 body 的 R2Object
     if (!object.body) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          'ETag': etag,
-          'Cache-Control': clientCacheControl,
-          'Last-Modified': object.uploaded ? object.uploaded.toUTCString() : '',
-          'Accept-Ranges': 'bytes',
-          'X-Content-Type-Options': 'nosniff',
-        },
-      });
+      const notModHeaders = {
+        'ETag': etag,
+        'Cache-Control': clientCacheControl,
+        'Accept-Ranges': 'bytes',
+        'X-Content-Type-Options': 'nosniff',
+      };
+      if (object.uploaded) notModHeaders['Last-Modified'] = object.uploaded.toUTCString();
+      return new Response(null, { status: 304, headers: notModHeaders });
     }
 
     const headers = new Headers({
       'Content-Type': contentType,
       'Cache-Control': clientCacheControl,
       'ETag': etag,
-      'Last-Modified': object.uploaded ? object.uploaded.toUTCString() : '',
       'Accept-Ranges': 'bytes',
       'X-Content-Type-Options': 'nosniff',
       'Content-Security-Policy': "default-src 'none'; sandbox",
     });
+    if (object.uploaded) {
+      headers.set('Last-Modified', object.uploaded.toUTCString());
+    }
 
     const safeAsciiName = fileName.replace(/[^\x20-\x7E]|["\\]/g, '_') || 'file';
     const encodedFileName = encodeURIComponent(fileName).replace(/'/g, '%27');
@@ -318,25 +358,27 @@ async function handleGet(request, env, context) {
         headers: { 'Content-Range': 'bytes */*' },
       });
     }
-    console.error('[file.js] GET error:', err);
+    logStructured('error', 'file.get_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '获取文件失败，请稍后重试' }, 500);
   }
 }
 
 /**
  * PUT /api/file?key=xxx
- * 普通上传（<= 50MB 小文件，服务端基于扩展名白名单安全推断 Content-Type）
+ * 普通上传（<= 100MB 小文件，服务端基于扩展名白名单安全推断 Content-Type）
  */
 async function handlePut(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  const key = sanitizeKey(url.searchParams.get('key'));
-
-  if (!key || key.endsWith('/')) {
-    return jsonResponse({ error: '缺少有效的文件 key 参数（不能以 / 结尾）' }, 400);
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: false });
+  if (!keyCheck.ok) {
+    return jsonResponse({ error: keyCheck.error }, 400);
   }
-  if (!isValidKeyByteLength(key)) {
-    return jsonResponse({ error: '文件路径长度超过 1024 字节上限' }, 400);
-  }
+  const key = keyCheck.key;
 
   const contentLength = Number(request.headers.get('Content-Length'));
   if (Number.isFinite(contentLength) && contentLength > MAX_SIMPLE_PUT_BYTES) {
@@ -351,7 +393,11 @@ async function handlePut(request, env, context) {
     purgeEdgeCache(context, request.url, key);
     return jsonResponse({ success: true, key, etag: putObj?.etag || null, message: '上传成功' });
   } catch (err) {
-    console.error('[file.js] PUT error:', err);
+    logStructured('error', 'file.put_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '上传失败，请稍后重试' }, 500);
   }
 }
@@ -361,20 +407,13 @@ async function handlePut(request, env, context) {
  * 新建文件夹（在 R2 中上传一个 0 字节的占位对象，key 以 / 结尾）
  */
 async function handleMkdir(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  let key = sanitizeKey(url.searchParams.get('key'));
-
-  if (!key) {
-    return jsonResponse({ error: '缺少 key 参数' }, 400);
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: true, requireDir: true });
+  if (!keyCheck.ok) {
+    return jsonResponse({ error: keyCheck.error }, 400);
   }
-
-  // 确保 key 以 / 结尾
-  if (!key.endsWith('/')) {
-    key = key + '/';
-  }
-  if (!isValidKeyByteLength(key)) {
-    return jsonResponse({ error: '文件夹路径长度超过 1024 字节上限' }, 400);
-  }
+  const key = keyCheck.key;
 
   try {
     await env.R2_BUCKET.put(key, new Uint8Array(0), {
@@ -383,7 +422,11 @@ async function handleMkdir(request, env, context) {
     purgeEdgeCache(context, request.url, key);
     return jsonResponse({ success: true, key, message: '文件夹创建成功' });
   } catch (err) {
-    console.error('[file.js] mkdir error:', err);
+    logStructured('error', 'file.mkdir_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '创建文件夹失败，请稍后重试' }, 500);
   }
 }
@@ -392,20 +435,18 @@ async function handleMkdir(request, env, context) {
  * POST /api/file?key=xxx&action=createMultipart
  * 创建 Multipart Upload，返回 uploadId（服务端基于扩展名白名单推断 Content-Type）
  */
-async function handleCreateMultipart(request, env) {
+async function handleCreateMultipart(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  const key = sanitizeKey(url.searchParams.get('key'));
-
-  if (!key || key.endsWith('/')) {
-    return jsonResponse({ error: '缺少有效的文件 key 参数（不能以 / 结尾）' }, 400);
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: false });
+  if (!keyCheck.ok) {
+    return jsonResponse({ error: keyCheck.error }, 400);
   }
-  if (!isValidKeyByteLength(key)) {
-    return jsonResponse({ error: '文件路径长度超过 1024 字节上限' }, 400);
-  }
+  const key = keyCheck.key;
 
   const contentLength = Number(request.headers.get('Content-Length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_SIMPLE_PUT_BYTES) {
-    return jsonResponse({ error: '单次上传体积超过上限（100 MB），请使用分块上传' }, 413);
+  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+    return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
   }
 
   try {
@@ -421,7 +462,11 @@ async function handleCreateMultipart(request, env) {
       uploadId: multipartUpload.uploadId,
     });
   } catch (err) {
-    console.error('[file.js] createMultipart error:', err);
+    logStructured('error', 'file.create_multipart_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '创建分块上传失败，请稍后重试' }, 500);
   }
 }
@@ -430,15 +475,22 @@ async function handleCreateMultipart(request, env) {
  * PUT /api/file?key=xxx&action=uploadPart&uploadId=xxx&partNumber=N
  * 上传单个分块
  */
-async function handleUploadPart(request, env) {
+async function handleUploadPart(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  const key = sanitizeKey(url.searchParams.get('key'));
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: false });
   const uploadId = (url.searchParams.get('uploadId') || '').trim();
   const rawPart = (url.searchParams.get('partNumber') || '').trim();
   const partNumber = /^\d+$/.test(rawPart) ? Number(rawPart) : NaN;
 
-  if (!key || key.endsWith('/') || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
-    return jsonResponse({ error: '参数不合法: 需提供有效的 key、uploadId 及 1–10000 的整数 partNumber' }, 400);
+  if (!keyCheck.ok || !uploadId || !Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
+    return jsonResponse({ error: keyCheck.ok ? '参数不合法: 需提供有效的 key、uploadId 及 1–10000 的整数 partNumber' : keyCheck.error }, 400);
+  }
+  const key = keyCheck.key;
+
+  const contentLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_SIMPLE_PUT_BYTES) {
+    return jsonResponse({ error: '分块体积超过单次请求上限（100 MB）' }, 413);
   }
 
   try {
@@ -451,7 +503,12 @@ async function handleUploadPart(request, env) {
       etag: uploadedPart.etag,
     });
   } catch (err) {
-    console.error('[file.js] uploadPart error:', err);
+    logStructured('error', 'file.upload_part_failed', {
+      requestId,
+      key,
+      partNumber,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: `上传第 ${partNumber} 块失败，请稍后重试` }, 500);
   }
 }
@@ -462,19 +519,17 @@ async function handleUploadPart(request, env) {
  * Body: { uploadId: string, parts: [{partNumber: number, etag: string}] }
  */
 async function handleCompleteMultipart(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  const key = sanitizeKey(url.searchParams.get('key'));
-
-  if (!key || key.endsWith('/')) {
-    return jsonResponse({ error: '缺少有效的文件 key 参数（不能以 / 结尾）' }, 400);
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: false });
+  if (!keyCheck.ok) {
+    return jsonResponse({ error: keyCheck.error }, 400);
   }
-  if (!isValidKeyByteLength(key)) {
-    return jsonResponse({ error: '文件路径长度超过 1024 字节上限' }, 400);
-  }
+  const key = keyCheck.key;
 
   const contentLength = Number(request.headers.get('Content-Length'));
-  if (Number.isFinite(contentLength) && contentLength > MAX_SIMPLE_PUT_BYTES) {
-    return jsonResponse({ error: '单次上传体积超过上限（100 MB），请使用分块上传' }, 413);
+  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+    return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
   }
 
   let body = null;
@@ -489,17 +544,25 @@ async function handleCompleteMultipart(request, env, context) {
   }
 
   const { uploadId, parts } = body;
-  const validParts = Array.isArray(parts) && parts.length > 0 && parts.every(
-    p => isPlainObject(p)
-      && Number.isInteger(p.partNumber)
-      && p.partNumber >= 1
-      && p.partNumber <= 10000
-      && typeof p.etag === 'string'
-      && p.etag.trim().length > 0
-  );
+  const seenParts = new Set();
+  const validParts = Array.isArray(parts) && parts.length > 0 && parts.length <= 10000 && parts.every(p => {
+    if (
+      !isPlainObject(p)
+      || !Number.isInteger(p.partNumber)
+      || p.partNumber < 1
+      || p.partNumber > 10000
+      || typeof p.etag !== 'string'
+      || !p.etag.trim()
+      || seenParts.has(p.partNumber)
+    ) {
+      return false;
+    }
+    seenParts.add(p.partNumber);
+    return true;
+  });
 
   if (typeof uploadId !== 'string' || !uploadId.trim() || !validParts) {
-    return jsonResponse({ error: '缺少有效的 uploadId 或 parts 数据' }, 400);
+    return jsonResponse({ error: '缺少有效的 uploadId 或 parts 数据（禁止重复或超过 10000 个分块）' }, 400);
   }
 
   try {
@@ -514,7 +577,11 @@ async function handleCompleteMultipart(request, env, context) {
       message: '分块上传完成',
     });
   } catch (err) {
-    console.error('[file.js] completeMultipart error:', err);
+    logStructured('error', 'file.complete_multipart_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '完成分块上传失败，请稍后重试' }, 500);
   }
 }
@@ -523,21 +590,27 @@ async function handleCompleteMultipart(request, env, context) {
  * DELETE /api/file?key=xxx&action=abortMultipart&uploadId=xxx
  * 中止分块上传
  */
-async function handleAbortMultipart(request, env) {
+async function handleAbortMultipart(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  const key = sanitizeKey(url.searchParams.get('key'));
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: false });
   const uploadId = (url.searchParams.get('uploadId') || '').trim();
 
-  if (!key || key.endsWith('/') || !uploadId) {
-    return jsonResponse({ error: '缺少有效的 key 或 uploadId 参数' }, 400);
+  if (!keyCheck.ok || !uploadId) {
+    return jsonResponse({ error: keyCheck.ok ? '缺少有效的 key 或 uploadId 参数' : keyCheck.error }, 400);
   }
+  const key = keyCheck.key;
 
   try {
     const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(key, uploadId);
     await multipartUpload.abort();
     return jsonResponse({ success: true, message: '分块上传已中止' });
   } catch (err) {
-    console.error('[file.js] abortMultipart error:', err);
+    logStructured('error', 'file.abort_multipart_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '中止分块上传失败，请稍后重试' }, 500);
   }
 }
@@ -547,12 +620,13 @@ async function handleAbortMultipart(request, env) {
  * 删除文件或空文件夹
  */
 async function handleDelete(request, env, context) {
+  const requestId = getRequestId(context);
   const url = new URL(request.url);
-  const key = sanitizeKey(url.searchParams.get('key'));
-
-  if (!key) {
-    return jsonResponse({ error: '缺少 key 参数' }, 400);
+  const keyCheck = validateAndNormalizeKey(url.searchParams.get('key'), { allowDir: true });
+  if (!keyCheck.ok) {
+    return jsonResponse({ error: keyCheck.error }, 400);
   }
+  const key = keyCheck.key;
 
   try {
     // 检查是否为文件夹（以 / 结尾），若是则先验证是否为空
@@ -568,9 +642,33 @@ async function handleDelete(request, env, context) {
     purgeEdgeCache(context, request.url, key);
     return jsonResponse({ success: true, key, message: '删除成功' });
   } catch (err) {
-    console.error('[file.js] DELETE error:', err);
+    logStructured('error', 'file.delete_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '删除失败，请稍后重试' }, 500);
   }
+}
+
+async function listAllUnderPrefix(bucket, prefix, maxPages = MAX_EXPAND_PAGES) {
+  const objects = [];
+  let cursor = undefined;
+  let truncated = false;
+  for (let page = 0; page < maxPages; page++) {
+    const listed = await bucket.list({ prefix, cursor, limit: 1000 });
+    for (const obj of (listed.objects || [])) {
+      objects.push(obj);
+    }
+    if (listed.truncated && listed.cursor) {
+      cursor = listed.cursor;
+      truncated = true;
+    } else {
+      truncated = false;
+      break;
+    }
+  }
+  return { objects, truncated };
 }
 
 /**
@@ -579,6 +677,12 @@ async function handleDelete(request, env, context) {
  * Body: { keys: string[], expandFolders?: boolean }
  */
 async function handleBatchDelete(request, env, context) {
+  const requestId = getRequestId(context);
+  const contentLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+    return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
+  }
+
   let body = null;
   try {
     body = await request.json();
@@ -597,29 +701,43 @@ async function handleBatchDelete(request, env, context) {
       return jsonResponse({ error: '缺少有效的 keys 数组' }, 400);
     }
 
-    const keySet = new Set(
-      keys
-        .filter(k => typeof k === 'string')
-        .map(sanitizeKey)
-        .filter(k => k.length > 0)
-    );
+    const keySet = new Set();
+    for (const rawKey of keys) {
+      if (typeof rawKey !== 'string') {
+        return jsonResponse({ error: 'keys 中包含非法元素' }, 400);
+      }
+      const check = validateAndNormalizeKey(rawKey, { allowDir: true });
+      if (!check.ok) {
+        return jsonResponse({ error: check.error }, 400);
+      }
+      keySet.add(check.key);
+    }
 
     if (keySet.size === 0) {
       return jsonResponse({ error: 'keys 列表中无有效项' }, 400);
+    }
+    if (keySet.size > 1000) {
+      return jsonResponse({ error: '单次批量删除最多支持 1000 个对象，请分批操作' }, 400);
     }
 
     // 仅在前端未持有全盘虚拟树（超大盘降级模式 expandFolders=true）且包含目录时，由后端展开目录子项
     if (expandFolders) {
       const folderKeys = Array.from(keySet).filter(k => k.endsWith('/'));
       for (const fKey of folderKeys) {
-        const listed = await env.R2_BUCKET.list({ prefix: fKey, limit: 1000 });
-        for (const obj of (listed.objects || [])) {
+        const { objects, truncated } = await listAllUnderPrefix(env.R2_BUCKET, fKey);
+        if (truncated) {
+          return jsonResponse({ error: `文件夹「${fKey}」内对象数量超出单次展开上限，请进入子目录分批删除` }, 413);
+        }
+        for (const obj of objects) {
           keySet.add(obj.key);
+          if (keySet.size > 1000) {
+            return jsonResponse({ error: '展开后的待删除对象总数超过 1000 个，请分批操作' }, 413);
+          }
         }
       }
     }
 
-    const validKeys = Array.from(keySet).slice(0, 1000);
+    const validKeys = Array.from(keySet);
 
     // R2 原生批量原子删除：delete(keys: string[])，单次最高 1000 项，免费且原子执行
     await env.R2_BUCKET.delete(validKeys);
@@ -634,7 +752,10 @@ async function handleBatchDelete(request, env, context) {
       deletedKeys: validKeys,
     });
   } catch (err) {
-    console.error('[file.js] batchDelete error:', err);
+    logStructured('error', 'file.batch_delete_failed', {
+      requestId,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '批量删除失败，请稍后重试' }, 500);
   }
 }
@@ -642,9 +763,15 @@ async function handleBatchDelete(request, env, context) {
 /**
  * POST /api/file?action=move
  * 移动/重命名文件或文件夹（单次或批量流式复制）
- * Body: { items: [{ from: string, to: string, expandFolder?: boolean }] }
+ * Body: { items: [{ from: string, to: string, expandFolder?: boolean }], overwrite?: boolean }
  */
 async function handleMove(request, env, context) {
+  const requestId = getRequestId(context);
+  const contentLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+    return jsonResponse({ error: '请求体超过上限（1 MB）' }, 413);
+  }
+
   let body = null;
   try {
     body = await request.json();
@@ -663,19 +790,24 @@ async function handleMove(request, env, context) {
     if (!Array.isArray(items) || items.length === 0) {
       return jsonResponse({ error: '缺少有效的 items 数组' }, 400);
     }
+    if (items.length > 500) {
+      return jsonResponse({ error: '单次移动最多支持 500 个项目，请分批操作' }, 400);
+    }
 
-    // 若存在降级模式下的未展开文件夹（expandFolder=true），后端自动按前缀展开
+    // 若存在降级模式下的未展开文件夹（expandFolder=true），后端自动分页展开
     const expandedItems = [];
-    for (const item of items.slice(0, 500)) {
+    for (const item of items) {
       if (!isPlainObject(item) || typeof item.from !== 'string' || typeof item.to !== 'string') {
         return jsonResponse({ error: 'items 中包含非法元素' }, 400);
       }
 
-      const fromKey = sanitizeKey(item.from);
-      const toKey = sanitizeKey(item.to);
-      if (!fromKey || !toKey) {
-        return jsonResponse({ error: 'items 中存在空路径' }, 400);
+      const fromCheck = validateAndNormalizeKey(item.from, { allowDir: true });
+      const toCheck = validateAndNormalizeKey(item.to, { allowDir: true });
+      if (!fromCheck.ok || !toCheck.ok) {
+        return jsonResponse({ error: !fromCheck.ok ? fromCheck.error : toCheck.error }, 400);
       }
+      const fromKey = fromCheck.key;
+      const toKey = toCheck.key;
 
       if (fromKey.endsWith('/') !== toKey.endsWith('/')) {
         return jsonResponse({ error: '源路径与目标路径类型不一致（文件与文件夹不能互转）' }, 400);
@@ -686,43 +818,60 @@ async function handleMove(request, env, context) {
       }
 
       if (item.expandFolder && fromKey.endsWith('/') && toKey.endsWith('/')) {
-        const listed = await env.R2_BUCKET.list({ prefix: fromKey, limit: 1000 });
-        const objs = listed.objects || [];
+        const { objects: objs, truncated } = await listAllUnderPrefix(env.R2_BUCKET, fromKey);
+        if (truncated) {
+          return jsonResponse({ error: `文件夹「${fromKey}」内对象数量超出单次展开上限，请分批移动` }, 413);
+        }
         if (objs.length === 0) {
           expandedItems.push({ from: fromKey, to: toKey });
         } else {
           for (const obj of objs) {
+            const dstCheck = validateAndNormalizeKey(toKey + obj.key.slice(fromKey.length), { allowDir: true });
+            if (!dstCheck.ok) {
+              return jsonResponse({ error: dstCheck.error }, 400);
+            }
             expandedItems.push({
               from: obj.key,
-              to: toKey + obj.key.slice(fromKey.length),
+              to: dstCheck.key,
             });
+            if (expandedItems.length > 500) {
+              return jsonResponse({ error: '展开后的移动对象总数超过 500 个，请分批操作' }, 413);
+            }
           }
         }
       } else {
         expandedItems.push({ from: fromKey, to: toKey });
       }
+      if (expandedItems.length > 500) {
+        return jsonResponse({ error: '展开后的移动对象总数超过 500 个，请分批操作' }, 413);
+      }
     }
 
-    const validItems = expandedItems.slice(0, 500);
+    const validItems = expandedItems;
     const results = new Array(validItems.length);
     const affectedCacheKeys = [];
     const copiedEntries = [];
 
-    // 预校验自包含目录移动、Key 长度上限以及批内重复源/目标路径（杜绝并发覆盖竞态）
+    // 预校验自包含目录移动、批内重复源/目标路径及交叉互换冲突（杜绝并发覆盖竞态）
     const seenFromKeys = new Set();
     const seenToKeys = new Set();
     for (const item of validItems) {
       if (item.from && item.to && item.from.endsWith('/') && item.to.startsWith(item.from)) {
         return jsonResponse({ error: '不能将文件夹移动到自身或其子目录下' }, 400);
       }
-      if (!isValidKeyByteLength(item.from) || !isValidKeyByteLength(item.to)) {
-        return jsonResponse({ error: '源路径或目标路径长度超过 1024 字节上限' }, 400);
-      }
       if (seenFromKeys.has(item.from) || seenToKeys.has(item.to)) {
         return jsonResponse({ error: '批内包含重复的源路径或目标路径，已拒绝执行以防覆盖冲突' }, 400);
       }
       seenFromKeys.add(item.from);
       seenToKeys.add(item.to);
+    }
+
+    if (allowOverwrite) {
+      for (const item of validItems) {
+        if (item.from !== item.to && seenFromKeys.has(item.to)) {
+          return jsonResponse({ error: '批内存在交叉源/目标路径（如 a→b 与 b→a），请分步执行以防覆盖丢失' }, 400);
+        }
+      }
     }
 
     let cursorIdx = 0;
@@ -743,67 +892,92 @@ async function handleMove(request, env, context) {
           continue;
         }
 
-        if (!allowOverwrite) {
-          const dstExisting = typeof env.R2_BUCKET.head === 'function'
-            ? await env.R2_BUCKET.head(toKey)
-            : await env.R2_BUCKET.get(toKey);
-          if (dstExisting) {
-            if (dstExisting.body && typeof dstExisting.body.cancel === 'function') {
-              try { await dstExisting.body.cancel(); } catch (_) {}
+        try {
+          if (!allowOverwrite) {
+            const dstExisting = typeof env.R2_BUCKET.head === 'function'
+              ? await env.R2_BUCKET.head(toKey)
+              : await env.R2_BUCKET.get(toKey);
+            if (dstExisting) {
+              if (dstExisting.body && typeof dstExisting.body.cancel === 'function') {
+                try { await dstExisting.body.cancel(); } catch (_) {}
+              }
+              results[idx] = { from: fromKey, to: toKey, success: false, conflict: true, error: '目标路径已存在同名对象' };
+              continue;
             }
-            results[idx] = { from: fromKey, to: toKey, success: false, conflict: true, error: '目标路径已存在同名对象' };
+          }
+
+          const srcObj = await env.R2_BUCKET.get(fromKey);
+          if (!srcObj) {
+            if (fromKey.endsWith('/')) {
+              results[idx] = { from: fromKey, to: toKey, success: true, virtualFolder: true };
+              continue;
+            }
+            results[idx] = { from: fromKey, to: toKey, success: false, error: '源文件不存在' };
             continue;
           }
-        }
 
-        const srcObj = await env.R2_BUCKET.get(fromKey);
-        if (!srcObj) {
-          if (fromKey.endsWith('/')) {
-            results[idx] = { from: fromKey, to: toKey, success: true, virtualFolder: true };
+          const objBody = (srcObj.size === 0 || !srcObj.body) ? '' : srcObj.body;
+          const nextContentType = toKey.endsWith('/')
+            ? 'application/x-directory'
+            : inferContentType(toKey);
+          const putOptions = {
+            httpMetadata: { ...(srcObj.httpMetadata || {}), contentType: nextContentType },
+            customMetadata: srcObj.customMetadata,
+            ...(!allowOverwrite ? { onlyIf: { etagDoesNotMatch: '*' } } : {}),
+          };
+          const putResult = await env.R2_BUCKET.put(toKey, objBody, putOptions);
+          if (!allowOverwrite && putResult === null) {
+            results[idx] = { from: fromKey, to: toKey, success: false, conflict: true, error: '目标路径已存在同名对象（并发冲突）' };
             continue;
           }
-          results[idx] = { from: fromKey, to: toKey, success: false, error: '源文件不存在' };
-          continue;
+
+          copiedEntries.push({ fromKey, toKey });
+          affectedCacheKeys.push(fromKey, toKey);
+          results[idx] = { from: fromKey, to: toKey, success: true };
+        } catch (itemErr) {
+          logStructured('error', 'file.move_item_failed', {
+            requestId,
+            fromKey,
+            toKey,
+            error: itemErr instanceof Error ? itemErr.message : String(itemErr),
+          });
+          results[idx] = { from: fromKey, to: toKey, success: false, error: '对象复制失败，请稍后重试' };
         }
-
-        const objBody = (srcObj.size === 0 || !srcObj.body) ? '' : srcObj.body;
-        const nextContentType = toKey.endsWith('/')
-          ? 'application/x-directory'
-          : inferContentType(toKey);
-        await env.R2_BUCKET.put(toKey, objBody, {
-          httpMetadata: { ...(srcObj.httpMetadata || {}), contentType: nextContentType },
-          customMetadata: srcObj.customMetadata,
-        });
-
-        copiedEntries.push({ fromKey, toKey });
-        affectedCacheKeys.push(fromKey, toKey);
-        results[idx] = { from: fromKey, to: toKey, success: true };
       }
     }
 
     const workerCount = Math.min(MOVE_CONCURRENCY, Math.max(1, validItems.length));
-    await Promise.all(Array.from({ length: workerCount }, () => moveWorker()));
-
-    // 所有成功复制的源 key 统一合并为单次原子批量删除（节省 25% R2 请求开销且免费）
-    if (copiedEntries.length > 0) {
-      const destKeySet = new Set(copiedEntries.map(e => e.toKey));
-      const keysToDelete = copiedEntries
-        .map(e => e.fromKey)
-        .filter(k => !destKeySet.has(k));
-      if (keysToDelete.length > 0) {
-        await env.R2_BUCKET.delete(keysToDelete);
+    try {
+      await Promise.all(Array.from({ length: workerCount }, () => moveWorker()));
+    } finally {
+      // 确保即便出现未预期异常，已成功复制的源 key 也会批量删除并清理缓存，避免残留双份副本
+      if (copiedEntries.length > 0) {
+        const destKeySet = new Set(copiedEntries.map(e => e.toKey));
+        const keysToDelete = copiedEntries
+          .map(e => e.fromKey)
+          .filter(k => !destKeySet.has(k));
+        if (keysToDelete.length > 0) {
+          try {
+            await env.R2_BUCKET.delete(keysToDelete);
+          } catch (delErr) {
+            logStructured('error', 'file.move_cleanup_delete_failed', {
+              requestId,
+              count: keysToDelete.length,
+              error: delErr instanceof Error ? delErr.message : String(delErr),
+            });
+          }
+        }
+      }
+      if (affectedCacheKeys.length > 0) {
+        purgeEdgeCache(context, request.url, affectedCacheKeys);
       }
     }
 
-    if (affectedCacheKeys.length > 0) {
-      purgeEdgeCache(context, request.url, affectedCacheKeys);
-    }
-
-    const movedCount = results.filter(r => r.success).length;
+    const movedCount = results.filter(r => r && r.success).length;
     const failedCount = results.length - movedCount;
 
     if (movedCount === 0 && failedCount > 0) {
-      const hasConflict = results.some(r => r.conflict);
+      const hasConflict = results.some(r => r && r.conflict);
       return jsonResponse({
         success: false,
         error: results[0]?.error || '移动失败，未找到源对象',
@@ -814,13 +988,18 @@ async function handleMove(request, env, context) {
 
     return jsonResponse({
       success: true,
-      message: `成功移动/重命名 ${movedCount} 个项目`,
+      message: failedCount > 0
+        ? `部分移动成功（成功 ${movedCount} 项，失败 ${failedCount} 项）`
+        : `成功移动/重命名 ${movedCount} 个项目`,
       movedCount,
       failedCount,
       results,
     });
   } catch (err) {
-    console.error('[file.js] move error:', err);
+    logStructured('error', 'file.move_failed', {
+      requestId,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '移动操作失败，请稍后重试' }, 500);
   }
 }
@@ -829,6 +1008,7 @@ async function handleMove(request, env, context) {
 
 export async function onRequest(context) {
   const { request, env } = context;
+  const requestId = getRequestId(context);
 
   if (!env.R2_BUCKET) {
     return jsonResponse({ error: 'R2_BUCKET 绑定未配置，请检查 wrangler.toml 或 Cloudflare 控制台设置' }, 500);
@@ -847,7 +1027,7 @@ export async function onRequest(context) {
     // DELETE：删除单个文件 / 中止分块上传
     if (method === 'DELETE') {
       if (action === 'abortMultipart') {
-        return await handleAbortMultipart(request, env);
+        return await handleAbortMultipart(request, env, context);
       }
       return await handleDelete(request, env, context);
     }
@@ -858,7 +1038,7 @@ export async function onRequest(context) {
         return await handleMkdir(request, env, context);
       }
       if (action === 'uploadPart') {
-        return await handleUploadPart(request, env);
+        return await handleUploadPart(request, env, context);
       }
       return await handlePut(request, env, context);
     }
@@ -872,7 +1052,7 @@ export async function onRequest(context) {
         return await handleMove(request, env, context);
       }
       if (action === 'createMultipart') {
-        return await handleCreateMultipart(request, env);
+        return await handleCreateMultipart(request, env, context);
       }
       if (action === 'completeMultipart') {
         return await handleCompleteMultipart(request, env, context);
@@ -882,7 +1062,12 @@ export async function onRequest(context) {
 
     return jsonResponse({ error: `不支持的请求方法: ${method}` }, 405);
   } catch (err) {
-    console.error('[file.js] Unexpected error:', err);
+    logStructured('error', 'file.unexpected_error', {
+      requestId,
+      method,
+      action,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '服务器内部错误，请稍后重试' }, 500);
   }
 }

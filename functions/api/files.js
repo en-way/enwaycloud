@@ -8,12 +8,13 @@
  * GET /api/files?refresh=1                  // 强制穿透 Edge 缓存并刷新
  */
 
-import { sanitizeKey, jsonResponse, withHeaders } from './_utils.js';
+import { validateAndNormalizeKey, jsonResponse, withHeaders, logStructured } from './_utils.js';
 
 const MAX_RECURSIVE_PAGES = 3; // 按需递归列表最多扫描 3 页（3000 对象），防止超深目录耗尽子请求配额
 
 export async function onRequestGet(context) {
   const { request, env } = context;
+  const requestId = context?.data?.requestId || '';
 
   try {
     // 校验 R2_BUCKET 绑定
@@ -25,10 +26,15 @@ export async function onRequestGet(context) {
     const isAll = url.searchParams.get('all') === '1';
     const isRecursive = url.searchParams.get('recursive') === '1';
     const isRefresh = url.searchParams.get('refresh') === '1';
-    let prefix = sanitizeKey(url.searchParams.get('prefix') || '');
-    if (prefix && !prefix.endsWith('/')) {
-      prefix = prefix + '/';
+    const prefixCheck = validateAndNormalizeKey(url.searchParams.get('prefix') || '', {
+      allowDir: true,
+      requireDir: true,
+      allowEmpty: true,
+    });
+    if (!prefixCheck.ok) {
+      return jsonResponse({ error: prefixCheck.error }, 400);
     }
+    const prefix = prefixCheck.key;
     const cursor = url.searchParams.get('cursor') || undefined;
     const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '1000', 10) || 1000, 1), 1000);
 
@@ -67,7 +73,6 @@ export async function onRequestGet(context) {
         key: obj.key,
         size: obj.size,
         uploaded: obj.uploaded ? obj.uploaded.toISOString() : null,
-        httpMetadata: obj.httpMetadata || {},
         etag: obj.etag || null,
       }));
 
@@ -124,7 +129,6 @@ export async function onRequestGet(context) {
             key: obj.key,
             size,
             uploaded: obj.uploaded ? obj.uploaded.toISOString() : null,
-            httpMetadata: obj.httpMetadata || {},
             etag: obj.etag || null,
           });
         }
@@ -170,7 +174,6 @@ export async function onRequestGet(context) {
         key: obj.key,
         size: obj.size,
         uploaded: obj.uploaded ? obj.uploaded.toISOString() : null,
-        httpMetadata: obj.httpMetadata || {},
         etag: obj.etag || null,
       }));
 
@@ -192,7 +195,10 @@ export async function onRequestGet(context) {
     }
     return withHeaders(edgeResponse, { 'Cache-Control': 'private, no-cache' });
   } catch (err) {
-    console.error('[files.js] Error:', err);
+    logStructured('error', 'files.list_failed', {
+      requestId,
+      error: err instanceof Error ? err.message : String(err),
+    });
     return jsonResponse({ error: '获取文件列表失败，请稍后重试' }, 500);
   }
 }
