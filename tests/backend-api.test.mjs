@@ -482,5 +482,20 @@ describe('files.js & file.js data safety and Range cache', () => {
     assert.ok(deletedUrls.some(u => u.includes('/api/files?prefix=dir%2F')));
     const fileDeletes = deletedUrls.filter(u => u.includes('/api/file?key='));
     assert.ok(fileDeletes.length <= 16, `expected <= 16 file cache deletes, got ${fileDeletes.length}`);
+    assert.ok(deletedUrls.length <= 24, `expected <= 24 total cache deletes, got ${deletedUrls.length}`);
+
+    // Many distinct parent directories still stay capped at <= 24 total deletes
+    deletedUrls.length = 0;
+    const crossDirKeys = Array.from({ length: 30 }, (_, i) => `d${i}/f.txt`);
+    const crossCtx = makeContext(new Request('https://drive.example.com/api/file?action=batchDelete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: crossDirKeys }),
+    }), { R2_BUCKET: bucket });
+    const crossRes = await fileOnRequest(crossCtx);
+    await crossCtx.flush();
+    assert.equal(crossRes.status, 200);
+    assert.ok(deletedUrls.some(u => u.endsWith('/api/files?all=1')));
+    assert.ok(deletedUrls.length <= 24, `expected <= 24 total cross-dir cache deletes, got ${deletedUrls.length}`);
   });
 });

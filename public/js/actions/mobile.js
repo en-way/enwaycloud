@@ -22,11 +22,16 @@ export function isFabMenuOpen() {
   return Boolean(dom.fabMenu && !dom.fabMenu.hidden);
 }
 
+let fabMenuRafId = 0;
+let rowSheetRafId = 0;
+
 export function openFabMenu() {
   if (!dom.fabMenu || !dom.fabBackdrop) return;
+  if (fabMenuRafId) cancelAnimationFrame(fabMenuRafId);
   dom.fabBackdrop.hidden = false;
   dom.fabMenu.hidden = false;
-  requestAnimationFrame(() => {
+  fabMenuRafId = requestAnimationFrame(() => {
+    fabMenuRafId = 0;
     dom.fabBackdrop.classList.add('is-open');
     dom.fabMenu.classList.add('is-open');
     syncBodyScrollLock();
@@ -38,6 +43,10 @@ export function openFabMenu() {
 
 export function closeFabMenu() {
   if (!dom.fabMenu || !dom.fabBackdrop) return;
+  if (fabMenuRafId) {
+    cancelAnimationFrame(fabMenuRafId);
+    fabMenuRafId = 0;
+  }
   dom.fabBackdrop.classList.remove('is-open');
   dom.fabMenu.classList.remove('is-open');
   dom.fabAdd?.classList.remove('is-open');
@@ -72,6 +81,7 @@ export function isRowSheetOpen() {
 
 export function openRowSheet(entry) {
   if (!dom.rowSheet || !dom.rowSheetBackdrop || !entry) return;
+  if (rowSheetRafId) cancelAnimationFrame(rowSheetRafId);
   state.activeSheetItem = entry;
 
   const isFolder = entry.isFolder;
@@ -106,7 +116,8 @@ export function openRowSheet(entry) {
 
   dom.rowSheetBackdrop.hidden = false;
   dom.rowSheet.hidden = false;
-  requestAnimationFrame(() => {
+  rowSheetRafId = requestAnimationFrame(() => {
+    rowSheetRafId = 0;
     dom.rowSheetBackdrop.classList.add('is-open');
     dom.rowSheet.classList.add('is-open');
     syncBodyScrollLock();
@@ -116,6 +127,10 @@ export function openRowSheet(entry) {
 
 export function closeRowSheet() {
   if (!dom.rowSheet || !dom.rowSheetBackdrop) return;
+  if (rowSheetRafId) {
+    cancelAnimationFrame(rowSheetRafId);
+    rowSheetRafId = 0;
+  }
   dom.rowSheetBackdrop.classList.remove('is-open');
   dom.rowSheet.classList.remove('is-open');
   state.activeSheetItem = null;

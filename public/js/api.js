@@ -70,10 +70,16 @@ const CONFIRM_ICONS = {
 
 let activeConfirmCancel = null;
 
-export function showConfirm(title, message, options = {}) {
+export function cancelActiveConfirm() {
   if (typeof activeConfirmCancel === 'function') {
-    activeConfirmCancel();
+    const fn = activeConfirmCancel;
+    activeConfirmCancel = null;
+    fn();
   }
+}
+
+export function showConfirm(title, message, options = {}) {
+  cancelActiveConfirm();
   const variant = options.variant === 'primary' ? 'primary' : 'danger';
   const okText = options.okText || (variant === 'primary' ? '确认' : '确认删除');
 

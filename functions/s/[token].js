@@ -82,18 +82,26 @@ function parseByteRange(rangeHeader, totalSize) {
   return { ok: true, none: false, offset: start, length: end - start + 1, end };
 }
 
+const IMF_FIXDATE_RE = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
 function isIfRangeSatisfied(ifRangeHeader, currentEtag, uploadedDate) {
-  if (!ifRangeHeader) return true;
+  if (ifRangeHeader === null || ifRangeHeader === undefined) return true;
   const val = String(ifRangeHeader).trim();
-  if (!val) return true;
+  if (!val) return false;
   if (val.startsWith('W/') || val.startsWith('"')) {
-    // RFC 9110 §13.1.5: If-Range 仅允许强 ETag 匹配
-    if (val.startsWith('W/')) return false;
-    return isExactEtagMatch(val, currentEtag);
+    // RFC 9110 §13.1.5: If-Range 仅允许双方均为强 ETag 且字面完全匹配
+    if (val.startsWith('W/') || !currentEtag) return false;
+    const rawCurrent = String(currentEtag).trim();
+    if (rawCurrent.startsWith('W/')) return false;
+    const quotedCurrent = (rawCurrent.startsWith('"') && rawCurrent.endsWith('"'))
+      ? rawCurrent
+      : `"${rawCurrent}"`;
+    return val === quotedCurrent;
   }
+  if (!IMF_FIXDATE_RE.test(val) || !uploadedDate) return false;
   const condMs = Date.parse(val);
-  if (Number.isNaN(condMs) || !uploadedDate) return false;
-  return Math.floor(uploadedDate.getTime() / 1000) <= Math.floor(condMs / 1000);
+  if (Number.isNaN(condMs)) return false;
+  return Math.floor(uploadedDate.getTime() / 1000) === Math.floor(condMs / 1000);
 }
 
 function renderHtmlPage({ title, bodyHtml, scriptText = '', status = 200 }) {
@@ -388,10 +396,10 @@ export async function onRequest(context) {
         return new Response(null, { status: 200, headers });
       }
 
-      // 若携带 If-Range 或 Range，先校验元数据以保证覆盖返回 410、If-Range 不匹配降级 200、无效 Range 返回 416
+      // 若携带 Range，先校验元数据以保证覆盖返回 410、If-Range 不匹配降级 200、无效 Range 返回 416
       let useRange = Boolean(rangeHeader);
       let precheckedSize = null;
-      if (rangeHeader || ifRangeHeader) {
+      if (rangeHeader) {
         const meta = await env.R2_BUCKET.head(key);
         if (!meta) {
           return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。');
