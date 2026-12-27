@@ -3,9 +3,9 @@
  * 预览弹窗会话生命周期、并发取消控制与统一降级卡片渲染
  */
 
-import { escapeHtml, renderSvgIcon } from '../config.js';
-import { dom, isModalVisible } from '../state.js';
-import { downloadFile } from '../api.js';
+import { escapeHtml, renderSvgIcon } from '../config.js?v=20261227_08';
+import { dom, isModalVisible } from '../state.js?v=20261227_08';
+import { downloadFile } from '../api.js?v=20261227_08';
 
 export const previewSession = {
   id: 0,

@@ -2,9 +2,9 @@
  * public/app.js — R2 云盘前端入口协调模块 (原生 ES Modules · HttpOnly Cookie 会话版)
  */
 
-import { API, DIR_CACHE_TTL } from './js/config.js';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js';
-import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js';
+import { API, DIR_CACHE_TTL } from './js/config.js?v=20261227_08';
+import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261227_08';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261227_08';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -13,7 +13,7 @@ import {
   updateStorageUI,
   bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
-} from './js/cache.js';
+} from './js/cache.js?v=20261227_08';
 import {
   setLoading,
   renderBreadcrumb,
@@ -30,9 +30,9 @@ import {
   expandAncestors,
   setSearchQuery,
   clearSearchState,
-} from './js/ui.js';
-import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js';
-import './js/upload.js';
+} from './js/ui.js?v=20261227_08';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261227_08';
+import './js/upload.js?v=20261227_08';
 import {
   closeMkdirModal,
   closeRenameModal,
@@ -47,7 +47,7 @@ import {
   isFabMenuOpen,
   abortActiveZipDownload,
   registerActionNavHandlers,
-} from './js/actions.js';
+} from './js/actions.js?v=20261227_08';
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });

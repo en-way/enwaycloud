@@ -9,26 +9,26 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js';
+} from './config.js?v=20261227_08';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_08';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261227_08';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js';
+} from './cache.js?v=20261227_08';
 import {
   updateSelectionUI,
   updateRowsSelectionClass,
   clearSelection,
-} from './ui.js';
+} from './ui.js?v=20261227_08';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js';
+} from './actions/zip.js?v=20261227_08';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -37,11 +37,11 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js';
+} from './actions/mobile.js?v=20261227_08';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js';
+} from './actions/share.js?v=20261227_08';
 
 export {
   deduplicateSelectedKeys,

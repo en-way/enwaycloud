@@ -12,10 +12,10 @@ import {
   VENDOR_URLS,
   formatSize,
   getFileName,
-} from '../config.js';
-import { state, dom } from '../state.js';
-import { apiFetch, buildMediaUrl, showToast, showConfirm } from '../api.js';
-import { loadScript } from '../vendor-loader.js';
+} from '../config.js?v=20261227_08';
+import { state, dom } from '../state.js?v=20261227_08';
+import { apiFetch, buildMediaUrl, showToast, showConfirm } from '../api.js?v=20261227_08';
+import { loadScript } from '../vendor-loader.js?v=20261227_08';
 
 const JSZIP_VENDOR_SRC = VENDOR_URLS.jszip;
 

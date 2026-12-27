@@ -3,9 +3,9 @@
  * 单文件免数据库 HMAC 下载直链生成弹窗控制（单一链接、打开即下载、多档有效期与一键复制）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js';
-import { apiFetch, showToast } from '../api.js';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_08';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261227_08';
+import { apiFetch, showToast } from '../api.js?v=20261227_08';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
@@ -156,10 +156,11 @@ async function generateShareLink(file, ttlSeconds) {
       throw new Error('服务端返回了无效的下载链接格式');
     }
 
-    if (dom.shareUrlInput) {
-      dom.shareUrlInput.value = safeShareUrl;
-      dom.shareUrlInput.placeholder = '暂未生成';
+    if (!dom.shareUrlInput) {
+      throw new Error('页面脚本版本不一致，请刷新页面后重试');
     }
+    dom.shareUrlInput.value = safeShareUrl;
+    dom.shareUrlInput.placeholder = '暂未生成';
     if (dom.shareOpenLink) {
       dom.shareOpenLink.href = safeShareUrl;
       dom.shareOpenLink.hidden = false;
