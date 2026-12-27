@@ -178,7 +178,7 @@ export async function timingSafeEqualStr(a, b) {
   return diff === 0;
 }
 
-function toBase64Url(bytes) {
+export function toBase64Url(bytes) {
   let bin = '';
   for (let i = 0; i < bytes.length; i++) {
     bin += String.fromCharCode(bytes[i]);
@@ -186,7 +186,7 @@ function toBase64Url(bytes) {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromBase64Url(str) {
+export function fromBase64Url(str) {
   const b64 = str.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(str.length / 4) * 4, '=');
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -195,6 +195,9 @@ function fromBase64Url(str) {
   }
   return bytes;
 }
+
+export const SHARE_DEFAULT_TTL_SECONDS = 24 * 60 * 60;
+export const SHARE_MAX_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 async function getHmacKey(env) {
   const sessionSecret = (env && typeof env.SESSION_SECRET === 'string') ? env.SESSION_SECRET : '';
@@ -213,6 +216,119 @@ async function getHmacKey(env) {
     false,
     ['sign', 'verify']
   );
+}
+
+async function getShareHmacKey(env) {
+  const sessionSecret = (env && typeof env.SESSION_SECRET === 'string') ? env.SESSION_SECRET : '';
+  const drivePassword = (env && typeof env.DRIVE_PASSWORD === 'string') ? env.DRIVE_PASSWORD : '';
+  if (!sessionSecret && !drivePassword) {
+    throw new Error('Missing SESSION_SECRET or DRIVE_PASSWORD');
+  }
+  const keyMaterial = await crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`enwaycloud-share-v1:${sessionSecret}:${drivePassword}`)
+  );
+  return crypto.subtle.importKey(
+    'raw',
+    keyMaterial,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+}
+
+function normalizeShareEtag(etag) {
+  return String(etag || '').trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
+}
+
+/**
+ * 签发带过期时间与 ETag 绑定的单文件分享令牌（与登录会话域隔离）
+ * @param {{ key: string, etag: string }} target
+ * @param {object} env
+ * @param {number} ttlSeconds
+ * @returns {Promise<{ token: string, exp: number }>}
+ */
+export async function signShareToken({ key, etag }, env, ttlSeconds = SHARE_DEFAULT_TTL_SECONDS) {
+  const clampedTtl = Math.max(60, Math.min(SHARE_MAX_TTL_SECONDS, Math.floor(Number(ttlSeconds) || SHARE_DEFAULT_TTL_SECONDS)));
+  const exp = Math.floor(Date.now() / 1000) + clampedTtl;
+  const payload = JSON.stringify({
+    v: 1,
+    p: 'share',
+    k: key,
+    e: normalizeShareEtag(etag),
+    exp,
+  });
+  const payloadB64 = toBase64Url(encoder.encode(payload));
+  const hmacKey = await getShareHmacKey(env);
+  const sigBuffer = await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(payloadB64));
+  const sigB64 = toBase64Url(new Uint8Array(sigBuffer));
+  return { token: `${payloadB64}.${sigB64}`, exp };
+}
+
+/**
+ * 校验单文件分享令牌（验签、域用途校验、过期校验与路径安全二次校验）
+ * @param {string} token
+ * @param {object} env
+ * @returns {Promise<{ ok: true, payload: { key: string, etag: string, exp: number } } | { ok: false, reason: 'invalid' | 'expired' | 'config' }>}
+ */
+export async function verifyShareToken(token, env) {
+  if (!token || typeof token !== 'string') return { ok: false, reason: 'invalid' };
+  const parts = token.split('.');
+  if (parts.length !== 2) return { ok: false, reason: 'invalid' };
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return { ok: false, reason: 'invalid' };
+
+  let hmacKey;
+  try {
+    hmacKey = await getShareHmacKey(env);
+  } catch (_) {
+    return { ok: false, reason: 'config' };
+  }
+
+  try {
+    const sigBytes = fromBase64Url(sigB64);
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      hmacKey,
+      sigBytes,
+      encoder.encode(payloadB64)
+    );
+    if (!valid) return { ok: false, reason: 'invalid' };
+
+    const payload = JSON.parse(decoder.decode(fromBase64Url(payloadB64)));
+    if (
+      !payload
+      || payload.v !== 1
+      || payload.p !== 'share'
+      || typeof payload.k !== 'string'
+      || typeof payload.e !== 'string'
+      || !payload.e
+      || typeof payload.exp !== 'number'
+      || !Number.isFinite(payload.exp)
+    ) {
+      return { ok: false, reason: 'invalid' };
+    }
+
+    const keyCheck = validateAndNormalizeKey(payload.k, { allowDir: false });
+    if (!keyCheck.ok || keyCheck.key !== payload.k) {
+      return { ok: false, reason: 'invalid' };
+    }
+
+    if (payload.exp <= Math.floor(Date.now() / 1000)) {
+      return { ok: false, reason: 'expired' };
+    }
+
+    return {
+      ok: true,
+      payload: {
+        key: keyCheck.key,
+        etag: payload.e,
+        exp: payload.exp,
+      },
+    };
+  } catch (_) {
+    return { ok: false, reason: 'invalid' };
+  }
 }
 
 /**
@@ -256,7 +372,7 @@ export async function verifySessionToken(token, env) {
     if (!valid) return false;
 
     const payload = JSON.parse(decoder.decode(fromBase64Url(payloadB64)));
-    if (!payload || payload.v !== 1 || typeof payload.exp !== 'number') return false;
+    if (!payload || payload.v !== 1 || typeof payload.exp !== 'number' || payload.p === 'share') return false;
     return payload.exp > Math.floor(Date.now() / 1000);
   } catch (_) {
     return false;

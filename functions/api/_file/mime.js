@@ -89,6 +89,27 @@ export const MIME_MAP = {
   rar: 'application/x-rar-compressed',
 };
 
+const SAFE_INLINE_PREVIEW_EXACT = new Set([
+  'application/pdf',
+  'text/plain',
+]);
+
+/**
+ * 判断 MIME 类型是否允许在公开分享链接中以 inline 方式预览（严禁高危可执行类型）
+ * @param {string} contentType
+ * @returns {boolean}
+ */
+export function isSafeInlinePreviewMime(contentType) {
+  const baseMime = String(contentType || '').split(';')[0].trim().toLowerCase();
+  if (!baseMime || DANGEROUS_MIME_TYPES.has(baseMime)) return false;
+  if (SAFE_INLINE_PREVIEW_EXACT.has(baseMime)) return true;
+  return (
+    baseMime.startsWith('image/')
+    || baseMime.startsWith('video/')
+    || baseMime.startsWith('audio/')
+  );
+}
+
 /**
  * 根据文件 key 推断安全的 Content-Type（优先扩展名白名单，防止历史脏元数据伪造 MIME）
  * @param {string} key
