@@ -420,4 +420,29 @@ describe('files.js & file.js data safety and Range cache', () => {
     const res = await fileOnRequest(makeContext(req, { R2_BUCKET: bucket }));
     assert.equal(res.status, 400);
   });
+
+  it('returns 404 NO_SUCH_UPLOAD when multipart upload session expired', async () => {
+    const bucket = createMemoryBucket();
+    bucket.resumeMultipartUpload = () => ({
+      uploadPart: async () => { throw new Error('NoSuchUpload: upload expired'); },
+      complete: async () => { throw new Error('NoSuchUpload: upload expired'); },
+    });
+
+    const partReq = new Request('https://drive.example.com/api/file?key=big.bin&action=uploadPart&uploadId=expired-id&partNumber=1', {
+      method: 'PUT',
+      body: new Uint8Array([1, 2, 3]),
+    });
+    const partRes = await fileOnRequest(makeContext(partReq, { R2_BUCKET: bucket }));
+    assert.equal(partRes.status, 404);
+    assert.equal((await partRes.json()).code, 'NO_SUCH_UPLOAD');
+
+    const compReq = new Request('https://drive.example.com/api/file?key=big.bin&action=completeMultipart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uploadId: 'expired-id', parts: [{ partNumber: 1, etag: 'e1' }] }),
+    });
+    const compRes = await fileOnRequest(makeContext(compReq, { R2_BUCKET: bucket }));
+    assert.equal(compRes.status, 404);
+    assert.equal((await compRes.json()).code, 'NO_SUCH_UPLOAD');
+  });
 });

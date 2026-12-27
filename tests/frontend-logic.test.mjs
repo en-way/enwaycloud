@@ -158,3 +158,97 @@ describe('PR #1 review regression tests', () => {
     assert.equal(styleEl.textContent.includes('data:image/png;base64,AAAA'), true);
   });
 });
+
+describe('Iteration 3 features: search, ZIP threshold, upload validation & resume', () => {
+  beforeEach(() => {
+    storageMap.clear();
+  });
+
+  it('filters objects and folder keys case-insensitively with multi-term AND search', async () => {
+    const { filterObjectsByQuery } = await import('../public/js/ui.js');
+    const items = [
+      { key: 'docs/2026/Annual-Report.pdf' },
+      { key: 'docs/2025/Annual-Report.pdf' },
+      { key: 'photos/vacation/beach.jpg' },
+      'docs/2026/notes/',
+    ];
+    assert.equal(filterObjectsByQuery(items, '  ').length, 4);
+    assert.deepEqual(
+      filterObjectsByQuery(items, '2026 report').map(i => i.key || i),
+      ['docs/2026/Annual-Report.pdf']
+    );
+    assert.deepEqual(
+      filterObjectsByQuery(items, '2026').map(i => i.key || i),
+      ['docs/2026/Annual-Report.pdf', 'docs/2026/notes/']
+    );
+    assert.deepEqual(filterObjectsByQuery(items, 'nonexistent'), []);
+  });
+
+  it('routes batch downloads to ZIP when folder selected or >= 3 files selected', async () => {
+    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js');
+    assert.equal(MULTI_FILE_ZIP_THRESHOLD, 3);
+    assert.equal(shouldUseZipForBatchDownload(['a.txt']), false);
+    assert.equal(shouldUseZipForBatchDownload(['a.txt', 'b.txt']), false);
+    assert.equal(shouldUseZipForBatchDownload(['a.txt', 'b.txt', 'c.txt']), true);
+    assert.equal(shouldUseZipForBatchDownload(['folder/']), true);
+    assert.equal(shouldUseZipForBatchDownload([]), false);
+  });
+
+  it('validates upload filenames and 1024-byte UTF-8 key limit', async () => {
+    if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
+    const { validateUploadKey } = await import('../public/js/upload.js');
+    assert.deepEqual(validateUploadKey('docs/', 'report.pdf'), { ok: true, key: 'docs/report.pdf' });
+    assert.equal(validateUploadKey('docs/', '').ok, false);
+    assert.equal(validateUploadKey('docs/', '..').ok, false);
+    assert.equal(validateUploadKey('docs/', 'a/b.txt').ok, false);
+    assert.equal(validateUploadKey('docs/', 'bad\x00name.txt').ok, false);
+    // 350 CJK chars = 1050 UTF-8 bytes > 1024
+    assert.equal(validateUploadKey('', '中'.repeat(350) + '.txt').ok, false);
+  });
+
+  it('persists, prunes, and removes multipart resume sessions cleanly', async () => {
+    if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
+    const {
+      buildResumeFingerprint,
+      pruneMultipartResumeMap,
+      saveMultipartResumeEntry,
+      loadMultipartResumeMap,
+      removeMultipartResumeEntry,
+    } = await import('../public/js/upload.js');
+
+    const fp = buildResumeFingerprint('video/demo.mp4', { size: 50_000_000, lastModified: 1700000000 });
+    assert.equal(fp, 'video/demo.mp4|50000000|1700000000');
+
+    saveMultipartResumeEntry(fp, {
+      key: 'video/demo.mp4',
+      uploadId: 'u-123',
+      size: 50_000_000,
+      lastModified: 1700000000,
+      chunkSize: 10 * 1024 * 1024,
+      parts: [{ partNumber: 1, etag: 'e1' }],
+    });
+    const loaded = loadMultipartResumeMap();
+    assert.equal(loaded[fp].uploadId, 'u-123');
+    assert.deepEqual(loaded[fp].parts, [{ partNumber: 1, etag: 'e1' }]);
+
+    const now = Date.now();
+    const expiredMap = {
+      old: { uploadId: 'u-old', parts: [], updatedAt: now - 7 * 24 * 60 * 60 * 1000 },
+      fresh: { uploadId: 'u-fresh', parts: [], updatedAt: now - 1000 },
+    };
+    assert.deepEqual(Object.keys(pruneMultipartResumeMap(expiredMap, now)), ['fresh']);
+
+    removeMultipartResumeEntry(fp);
+    assert.equal(loadMultipartResumeMap()[fp], undefined);
+  });
+
+  it('keeps actions.js decoupled from preview.js and delegates to vendor-loader.js', async () => {
+    const fs = await import('node:fs');
+    const actionsSrc = fs.readFileSync(new URL('../public/js/actions.js', import.meta.url), 'utf8');
+    const zipSrc = fs.readFileSync(new URL('../public/js/actions/zip.js', import.meta.url), 'utf8');
+    assert.equal(actionsSrc.includes('./preview.js'), false);
+    assert.equal(zipSrc.includes('preview.js'), false);
+    assert.equal(zipSrc.includes('../vendor-loader.js'), true);
+  });
+});
+
