@@ -12,18 +12,18 @@ import {
   getFileType,
   escapeHtml,
   renderSvgIcon,
-} from '../config.js?v=20261227_09';
-import { dom } from '../state.js?v=20261227_09';
-import { apiFetch, downloadFile, showToast } from '../api.js?v=20261227_09';
-import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261227_09';
-import { loadScript } from '../vendor-loader.js?v=20261227_09';
+} from '../config.js?v=20261227_10';
+import { dom } from '../state.js?v=20261227_10';
+import { apiFetch, downloadFile, showToast } from '../api.js?v=20261227_10';
+import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261227_10';
+import { loadScript } from '../vendor-loader.js?v=20261227_10';
 import {
   MAX_ZIP_EXTRACT_BYTES,
   readZipEntryWithLimit,
   sanitizeDocxZipBlob,
   sanitizeDocxContainer,
-} from './security.js?v=20261227_09';
-import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261227_09';
+} from './security.js?v=20261227_10';
+import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261227_10';
 
 const XLSX_VENDOR_SRC = VENDOR_URLS.xlsx;
 const MAX_ZIP_DISPLAY_ENTRIES = 500;
@@ -479,7 +479,9 @@ export async function renderZipPreview(file, mediaUrl, sessionId, signal) {
     displayEntries.forEach((e, idx) => {
       const icon = e.isDir ? renderSvgIcon('folder', 16) : renderSvgIcon(getFileType(e.path), 16);
       const sizeText = e.isDir ? '文件夹' : formatSize(e.size);
-      const dateText = e.date ? formatDate(e.date.toISOString()) : '';
+      const dateText = (e.date instanceof Date && !Number.isNaN(e.date.getTime()))
+        ? formatDate(e.date.toISOString())
+        : '';
       listHtml += `
         <div class="zip-entry-row">
           <div class="zip-entry-left">

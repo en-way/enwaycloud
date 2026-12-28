@@ -86,16 +86,32 @@ export function purgeEdgeCache(context, requestUrl, keysOrKey, options = {}) {
 }
 
 /**
- * 分页列出指定前缀下的所有对象，防止单页 1000 项静默截断
+ * 分页列出指定前缀下的所有对象，支持按对象上限与单页 limit 提前终止，防止超额消耗 Class A 与子请求预算
  */
-export async function listAllUnderPrefix(bucket, prefix, maxPages = MAX_EXPAND_PAGES) {
+export async function listAllUnderPrefix(bucket, prefix, maxPages = MAX_EXPAND_PAGES, options = {}) {
+  const maxObjects = Number.isInteger(options.maxObjects) && options.maxObjects > 0
+    ? options.maxObjects
+    : Infinity;
+  const reqLimit = Number.isInteger(options.limit) && options.limit > 0
+    ? Math.min(1000, options.limit)
+    : 1000;
   const objects = [];
   let cursor = undefined;
   let truncated = false;
+  let pagesUsed = 0;
+
   for (let page = 0; page < maxPages; page++) {
-    const listed = await bucket.list({ prefix, cursor, limit: 1000 });
-    for (const obj of (listed.objects || [])) {
+    const remainingCap = Number.isFinite(maxObjects) ? Math.max(1, maxObjects - objects.length) : reqLimit;
+    const pageLimit = Math.min(1000, reqLimit, remainingCap);
+    const listed = await bucket.list({ prefix, cursor, limit: pageLimit });
+    pagesUsed++;
+    const pageObjects = listed.objects || [];
+    for (const obj of pageObjects) {
       objects.push(obj);
+      if (objects.length >= maxObjects) {
+        truncated = Boolean(listed.truncated || pageObjects.length > remainingCap);
+        return { objects, truncated, pagesUsed };
+      }
     }
     if (listed.truncated) {
       truncated = true;
@@ -109,5 +125,5 @@ export async function listAllUnderPrefix(bucket, prefix, maxPages = MAX_EXPAND_P
       break;
     }
   }
-  return { objects, truncated };
+  return { objects, truncated, pagesUsed };
 }

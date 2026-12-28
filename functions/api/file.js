@@ -22,6 +22,7 @@ import {
   jsonResponse,
   withHeaders,
   isEtagMatch,
+  isStrongEtagMatch,
   isIfRangeSatisfied,
   formatQuotedEtag,
   logStructured,
@@ -49,7 +50,7 @@ export { MIME_MAP, inferContentType };
 
 function evaluateConditionalPreconditions(request, etag, lastModifiedStr) {
   const ifMatch = request.headers.get('If-Match');
-  if (ifMatch && etag && !isEtagMatch(ifMatch, etag)) {
+  if (ifMatch && etag && !isStrongEtagMatch(ifMatch, etag)) {
     return 412;
   }
   const ifUnmodSince = request.headers.get('If-Unmodified-Since');
@@ -118,15 +119,27 @@ async function handleGet(request, env, context) {
       if (cachedResponse) {
         const cachedEtag = formatQuotedEtag(cachedResponse.headers.get('ETag') || '');
         const lastModified = cachedResponse.headers.get('Last-Modified');
-        if (!rangeHeader) {
+        const hasCondHeaders = Boolean(
+          request.headers.get('If-Match') ||
+          request.headers.get('If-Unmodified-Since') ||
+          request.headers.get('If-None-Match') ||
+          request.headers.get('If-Modified-Since')
+        );
+        const cancelCachedBody = () => {
+          if (cachedResponse.body && typeof cachedResponse.body.cancel === 'function') {
+            const cancelPromise = cachedResponse.body.cancel().catch(() => {});
+            if (context && typeof context.waitUntil === 'function') {
+              try { context.waitUntil(cancelPromise); } catch (_) {}
+            }
+          }
+        };
+        // 若缓存返回 416 且缺失 ETag/Last-Modified，携带条件请求头时回源 R2 以保证条件头优先于 Range
+        if (cachedResponse.status === 416 && hasCondHeaders && !cachedEtag && !lastModified) {
+          cancelCachedBody();
+        } else {
           const condStatus = evaluateConditionalPreconditions(request, cachedEtag, lastModified);
           if (condStatus === 304 || condStatus === 412) {
-            if (cachedResponse.body && typeof cachedResponse.body.cancel === 'function') {
-              const cancelPromise = cachedResponse.body.cancel().catch(() => {});
-              if (context && typeof context.waitUntil === 'function') {
-                try { context.waitUntil(cancelPromise); } catch (_) {}
-              }
-            }
+            cancelCachedBody();
             const condHeaders = {
               ...(cachedEtag ? { 'ETag': cachedEtag } : {}),
               'Cache-Control': condStatus === 304 ? clientCacheControl : 'private, no-store',
@@ -136,11 +149,11 @@ async function handleGet(request, env, context) {
             };
             return new Response(null, { status: condStatus, headers: condHeaders });
           }
+          const finalCacheControl = (cachedResponse.status === 200 || cachedResponse.status === 206)
+            ? clientCacheControl
+            : 'private, no-store';
+          return withHeaders(cachedResponse, { 'Cache-Control': finalCacheControl });
         }
-        const finalCacheControl = (cachedResponse.status === 200 || cachedResponse.status === 206)
-          ? clientCacheControl
-          : 'private, no-store';
-        return withHeaders(cachedResponse, { 'Cache-Control': finalCacheControl });
       }
     } catch (_) {}
   }
@@ -266,13 +279,21 @@ async function handleGet(request, env, context) {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (rangeHeader && !(err instanceof RangeError) && /range\s*not\s*satisfiable|\b(range|unsatisfiable)\b/i.test(msg)) {
+      let totalSize = precheckedSize;
+      if (totalSize === null && typeof env.R2_BUCKET.head === 'function') {
+        const meta = await env.R2_BUCKET.head(key).catch(() => null);
+        if (meta && Number.isFinite(meta.size)) {
+          totalSize = meta.size;
+        }
+      }
+      const headers416 = {
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        ...(totalSize !== null ? { 'Content-Range': `bytes */${totalSize}` } : {}),
+      };
       return new Response('Range Not Satisfiable', {
         status: 416,
-        headers: {
-          'Content-Range': `bytes */${precheckedSize ?? '*'}`,
-          'Cache-Control': 'private, no-store',
-          'X-Content-Type-Options': 'nosniff',
-        },
+        headers: headers416,
       });
     }
     logStructured('error', 'file.get_failed', {

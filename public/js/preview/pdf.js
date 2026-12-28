@@ -3,11 +3,11 @@
  * PDF Range 流式按页预览（适应屏宽 / 页码输入跳转 / 记忆进度 / 边缘手势翻页 / DPR 像素保护）
  */
 
-import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261227_09';
-import { dom } from '../state.js?v=20261227_09';
-import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261227_09';
-import { loadScript } from '../vendor-loader.js?v=20261227_09';
-import { setPreviewCleanup, isPreviewSessionActive, hasHigherModalOpen, renderPreviewFallback } from './session.js?v=20261227_09';
+import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261227_10';
+import { dom } from '../state.js?v=20261227_10';
+import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261227_10';
+import { loadScript } from '../vendor-loader.js?v=20261227_10';
+import { setPreviewCleanup, isPreviewSessionActive, hasHigherModalOpen, renderPreviewFallback } from './session.js?v=20261227_10';
 
 const MAX_PDF_CANVAS_PIXELS = 16_000_000;
 
@@ -145,6 +145,10 @@ export async function renderPdfPreview(file, mediaUrl, sessionId) {
         setPdfProgress(file.key, num);
       } catch (renderErr) {
         activeRenderTask = null;
+        if (renderErr?.status === 401) {
+          window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+          return;
+        }
         if (renderErr?.name === 'RenderingCancelledException') return;
         if (isPreviewSessionActive(sessionId)) {
           console.error('PDF page render error:', renderErr);
@@ -294,7 +298,11 @@ export async function renderPdfPreview(file, mediaUrl, sessionId) {
 
     renderPage(currentPageNum);
   } catch (err) {
-    if (err.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
+    if (err?.status === 401) {
+      window.dispatchEvent(new CustomEvent('auth:unauthorized'));
+      return;
+    }
+    if (err?.name === 'AbortError' || !isPreviewSessionActive(sessionId)) return;
     console.error('PDF.js render error:', err);
     renderPreviewFallback(
       file,

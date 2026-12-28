@@ -16,10 +16,10 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261227_09';
-import { state, dom, $ } from './state.js?v=20261227_09';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20261227_09';
-import { optimisticAddFile } from './cache.js?v=20261227_09';
+} from './config.js?v=20261227_10';
+import { state, dom, $ } from './state.js?v=20261227_10';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20261227_10';
+import { optimisticAddFile } from './cache.js?v=20261227_10';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_CHUNK_RETRIES = 2;
@@ -213,7 +213,7 @@ window.addEventListener?.('auth:logout', () => {
   }
   for (const item of state.uploadQueue) {
     const itemKey = (item.targetPrefix ?? state.currentPrefix) + item.name;
-    if (item.uploadId) {
+    if (item.uploadId && item.status !== 'done' && item.status !== 'canceled') {
       tryAbort(itemKey, item.uploadId);
     }
     if (item.status === 'uploading' || item.status === 'pending' || item.status === 'paused') {
@@ -709,7 +709,7 @@ async function uploadSimple(item, key) {
 
     xhr.upload.onprogress = e => {
       if (item.status === 'canceled' || item.status === 'paused') return;
-      if (e.lengthComputable) {
+      if (e.lengthComputable && e.total > 0) {
         item.progress = (e.loaded / e.total) * 100;
         const now = Date.now();
         if (now - lastProgressTs >= 100 || e.loaded >= e.total) {
@@ -982,6 +982,7 @@ async function uploadMultipart(item, key) {
       throw err;
     }
     const completeData = await completeRes.json().catch(() => ({}));
+    item.uploadId = null;
     removeMultipartResumeEntry(fingerprint);
     return {
       key: (typeof completeData?.key === 'string' && completeData.key) ? completeData.key : key,

@@ -597,4 +597,24 @@ export function isEtagMatch(ifNoneMatch, etag) {
   return trimmed.split(',').some(part => normalize(part) === target);
 }
 
+/**
+ * RFC 9110 §13.1.1 强 ETag 比对（专用于 If-Match：拒绝弱标签 W/ 与无引号标签）
+ * @param {string|null} ifMatchHeader
+ * @param {string|null} etag
+ * @returns {boolean}
+ */
+export function isStrongEtagMatch(ifMatchHeader, etag) {
+  if (!ifMatchHeader || !etag) return false;
+  const trimmed = ifMatchHeader.trim();
+  if (trimmed === '*') return true;
+  const rawTarget = String(etag).trim();
+  if (/^W\//i.test(rawTarget)) return false;
+  const target = formatQuotedEtag(rawTarget);
+  if (!target || target.startsWith('W/')) return false;
+  return trimmed.split(',').some(part => {
+    const p = part.trim();
+    return p.startsWith('"') && p.endsWith('"') && p === target;
+  });
+}
+
 export { SESSION_COOKIE_NAME, DEFAULT_SESSION_TTL };

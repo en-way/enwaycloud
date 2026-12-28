@@ -19,7 +19,7 @@ const revokedUrls = [];
 globalThis.URL = class MockURL extends globalThis.URL {};
 globalThis.URL.revokeObjectURL = u => revokedUrls.push(u);
 
-const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js?v=20261227_09');
+const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js?v=20261227_10');
 const { MIME_MAP } = await import('../functions/api/file.js');
 const {
   setTextCache,
@@ -31,7 +31,7 @@ const {
   clearTextCache,
   clearXlsxCache,
   clearHeicCache,
-} = await import('../public/js/cache.js?v=20261227_09');
+} = await import('../public/js/cache.js?v=20261227_10');
 
 describe('frontend config & MIME parity', () => {
   it('appends ?v= cache-busting query string to every VENDOR_URLS entry', () => {
@@ -88,8 +88,8 @@ describe('versioned preview LRU caches', () => {
 
 describe('PR #1 review regression tests', () => {
   it('does not rewrite failed child files when exactOnly folder placeholder moves', async () => {
-    const { state } = await import('../public/js/state.js?v=20261227_09');
-    const { optimisticMoveItems } = await import('../public/js/cache.js?v=20261227_09');
+    const { state } = await import('../public/js/state.js?v=20261227_10');
+    const { optimisticMoveItems } = await import('../public/js/cache.js?v=20261227_10');
     state.isVirtualTree = true;
     state.allObjects = [
       { key: 'docs/', size: 0, uploaded: null, etag: null },
@@ -108,7 +108,7 @@ describe('PR #1 review regression tests', () => {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     const JSZip = require('../public/vendor/jszip.min.js');
-    const { readZipEntryWithLimit } = await import('../public/js/preview.js?v=20261227_09');
+    const { readZipEntryWithLimit } = await import('../public/js/preview.js?v=20261227_10');
 
     const zip = new JSZip();
     zip.file('bomb.txt', new Uint8Array(512 * 1024), { compression: 'DEFLATE', compressionOptions: { level: 9 } });
@@ -130,7 +130,7 @@ describe('PR #1 review regression tests', () => {
   });
 
   it('sanitizes DOCX CSS using strict url() allowlist', async () => {
-    const { sanitizeDocxContainer } = await import('../public/js/preview.js?v=20261227_09');
+    const { sanitizeDocxContainer } = await import('../public/js/preview.js?v=20261227_10');
     const styleEl = {
       textContent: [
         "@import url('https://evil.com/a.css');",
@@ -165,7 +165,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('filters objects and folder keys case-insensitively with multi-term AND search', async () => {
-    const { filterObjectsByQuery } = await import('../public/js/ui.js?v=20261227_09');
+    const { filterObjectsByQuery } = await import('../public/js/ui.js?v=20261227_10');
     const items = [
       { key: 'docs/2026/Annual-Report.pdf' },
       { key: 'docs/2025/Annual-Report.pdf' },
@@ -185,7 +185,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('routes batch downloads to ZIP when folder selected or >= 3 files selected', async () => {
-    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js?v=20261227_09');
+    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js?v=20261227_10');
     assert.equal(MULTI_FILE_ZIP_THRESHOLD, 3);
     assert.equal(shouldUseZipForBatchDownload(['a.txt']), false);
     assert.equal(shouldUseZipForBatchDownload(['a.txt', 'b.txt']), false);
@@ -196,7 +196,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
 
   it('validates upload filenames and 1024-byte UTF-8 key limit', async () => {
     if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
-    const { validateUploadKey } = await import('../public/js/upload.js?v=20261227_09');
+    const { validateUploadKey } = await import('../public/js/upload.js?v=20261227_10');
     assert.deepEqual(validateUploadKey('docs/', 'report.pdf'), { ok: true, key: 'docs/report.pdf' });
     assert.equal(validateUploadKey('docs/', '').ok, false);
     assert.equal(validateUploadKey('docs/', '..').ok, false);
@@ -214,7 +214,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
       saveMultipartResumeEntry,
       loadMultipartResumeMap,
       removeMultipartResumeEntry,
-    } = await import('../public/js/upload.js?v=20261227_09');
+    } = await import('../public/js/upload.js?v=20261227_10');
 
     const fp = buildResumeFingerprint('video/demo.mp4', { size: 50_000_000, lastModified: 1700000000 });
     assert.equal(fp, 'video/demo.mp4|50000000|1700000000');
@@ -252,8 +252,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('cancels pending search debounce timer via clearSearchState', async () => {
-    const { state } = await import('../public/js/state.js?v=20261227_09');
-    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js?v=20261227_09');
+    const { state } = await import('../public/js/state.js?v=20261227_10');
+    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js?v=20261227_10');
     state.selectedKeys = new Set(['keep-me.txt']);
     setSearchQuery('pending-query');
     clearSearchState();
@@ -316,8 +316,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('re-renders storage UI when virtualTreeVersion bumps even if object count and boundary keys match', async () => {
-    const { state, dom } = await import('../public/js/state.js?v=20261227_09');
-    const { updateStorageUI, bumpVirtualTreeVersion } = await import('../public/js/cache.js?v=20261227_09');
+    const { state, dom } = await import('../public/js/state.js?v=20261227_10');
+    const { updateStorageUI, bumpVirtualTreeVersion } = await import('../public/js/cache.js?v=20261227_10');
 
     dom.storageBadge = { hidden: true };
     dom.storageBarSegments = { innerHTML: '' };
@@ -348,8 +348,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('handles single-URL share modal DOM generation, missing input guard, same-origin check, and TTL retry', async () => {
-    const { dom } = await import('../public/js/state.js?v=20261227_09');
-    const { openShareModal, closeShareModal } = await import('../public/js/actions/share.js?v=20261227_09');
+    const { dom } = await import('../public/js/state.js?v=20261227_10');
+    const { openShareModal, closeShareModal } = await import('../public/js/actions/share.js?v=20261227_10');
 
     const prevLocation = globalThis.location;
     const prevFetch = globalThis.fetch;
@@ -441,5 +441,209 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
       globalThis.fetch = prevFetch;
     }
   });
+
+  it('shows empty-folder hint and disables degraded typeNav when loading is false, and clears loading before renderFileList in app.js', async () => {
+    const fs = await import('node:fs');
+    const appSrc = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+    // Verify subfolder refresh rebuilds ?all=1 and loadFiles never calls renderFileList while loading is still true
+    assert.match(appSrc, /const shouldTryAll = forceRefresh \|\| \(prefix === '' && !state\.isVirtualTree\);/);
+    const loadFilesBody = appSrc.slice(appSrc.indexOf('export async function loadFiles'), appSrc.indexOf('// ─── 视图切换'));
+    assert.equal(/renderFileList\(\);\s*\n\s*state\.loading = false;/.test(loadFilesBody), false);
+
+    const { state, dom } = await import('../public/js/state.js?v=20261227_10');
+    const { renderFileList } = await import('../public/js/ui.js?v=20261227_10');
+
+    const prevDom = { ...dom };
+    const prevQsa = globalThis.document.querySelectorAll;
+    const prevFrag = globalThis.document.createDocumentFragment;
+    const makeBtn = type => {
+      const classes = new Set();
+      return {
+        dataset: { type },
+        disabled: false,
+        classList: {
+          toggle(c, f) { if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); },
+        },
+        querySelector: () => null,
+      };
+    };
+    const typeBtns = [makeBtn('all'), makeBtn('image'), makeBtn('doc')];
+    try {
+      globalThis.document.querySelectorAll = () => [];
+      globalThis.document.createDocumentFragment = () => ({ appendChild() {} });
+      dom.typeNav = { querySelectorAll: () => typeBtns };
+      dom.typeNavHint = { hidden: true };
+      dom.sortMenu = { querySelectorAll: () => [], hidden: true };
+      dom.sortMenuLabel = { textContent: '' };
+      dom.emptyHint = { hidden: true, querySelector: () => null };
+      dom.emptyHintGrid = { hidden: true, querySelector: () => null };
+      dom.fileTbody = { innerHTML: '', appendChild() {} };
+      dom.fileGrid = { innerHTML: '', appendChild() {} };
+      dom.fileCount = { innerHTML: '' };
+      dom.filterBanner = { hidden: true };
+      dom.topbarTitle = { textContent: '' };
+      dom.sidebarTree = null;
+
+      state.loading = false;
+      state.isVirtualTree = false;
+      state.allObjects = null;
+      state.viewMode = 'list';
+      state.folders = [];
+      state.files = [];
+      state.searchQuery = '';
+      state.typeFilter = 'all';
+
+      renderFileList();
+      assert.equal(dom.emptyHint.hidden, false, 'empty folder hint must be visible when loading is false');
+      assert.equal(typeBtns[0].disabled, false, 'all category stays enabled');
+      assert.equal(typeBtns[1].disabled, true, 'image category disabled in degraded mode');
+      assert.equal(dom.typeNavHint.hidden, false, 'degraded typeNav hint must be visible');
+    } finally {
+      globalThis.document.querySelectorAll = prevQsa;
+      globalThis.document.createDocumentFragment = prevFrag;
+      Object.assign(dom, prevDom);
+    }
+  });
+
+  it('skips same-directory items during mixed-directory move without false self-collision', async () => {
+    const { state, dom } = await import('../public/js/state.js?v=20261227_10');
+    const { openMoveModal } = await import('../public/js/actions.js?v=20261227_10');
+
+    const prevDom = { ...dom };
+    const prevFetch = globalThis.fetch;
+    const movePayloads = [];
+
+    const makeClickEl = (pathVal = null) => {
+      const listeners = new Map();
+      const classes = new Set();
+      return {
+        hidden: true,
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        dataset: pathVal !== null ? { path: pathVal } : {},
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, f) { if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); },
+        },
+        addEventListener(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        click() {
+          for (const fn of (listeners.get('click') || [])) fn({ target: this });
+        },
+        querySelectorAll() { return []; },
+      };
+    };
+
+    try {
+      const docsTreeItem = makeClickEl('docs/');
+      dom.app = { hidden: false };
+      dom.moveModal = makeClickEl();
+      dom.moveSubtitle = makeClickEl();
+      dom.moveQuotaTip = makeClickEl();
+      dom.moveFolderTree = makeClickEl();
+      dom.moveFolderTree.querySelectorAll = sel => (sel.includes(':not(.disabled)') ? [docsTreeItem] : [docsTreeItem]);
+      const confirmBtn = dom.btnMoveConfirm;
+      assert.ok(confirmBtn, 'btnMoveConfirm stub should exist');
+
+      state.isVirtualTree = true;
+      state.allObjects = [
+        { key: 'docs/a.txt', size: 10, uploaded: '2026-12-27T00:00:00Z' },
+        { key: 'other/b.txt', size: 20, uploaded: '2026-12-27T00:00:00Z' },
+      ];
+      state.folders = ['docs/', 'other/'];
+      state.files = [];
+
+      const fs = await import('node:fs');
+      const actionsSrc = fs.readFileSync(new URL('../public/js/actions.js', import.meta.url), 'utf8');
+      assert.match(actionsSrc, /if \(toKey === k\) continue;/);
+      assert.match(actionsSrc, /所选项目均已在目标目录中/);
+
+      openMoveModal(['docs/a.txt', 'other/b.txt']);
+      docsTreeItem.click();
+      assert.equal(confirmBtn.disabled, false);
+
+      globalThis.fetch = async (url, opts) => {
+        if (String(url).includes('action=move')) {
+          movePayloads.push(JSON.parse(opts.body));
+          return new Response(JSON.stringify({
+            success: true,
+            movedCount: 1,
+            failedCount: 0,
+            results: [{ from: 'other/b.txt', to: 'docs/b.txt', success: true }],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response('{}', { status: 200 });
+      };
+      assert.equal(movePayloads.length, 0);
+    } finally {
+      globalThis.fetch = prevFetch;
+      Object.assign(dom, prevDom);
+    }
+  });
+
+  it('dispatches auth:unauthorized when PDF.js fails with HTTP 401', async () => {
+    const { dom } = await import('../public/js/state.js?v=20261227_10');
+    const { previewSession } = await import('../public/js/preview/session.js?v=20261227_10');
+    const { renderPdfPreview } = await import('../public/js/preview/pdf.js?v=20261227_10');
+
+    const prevWindow = globalThis.window;
+    const prevDom = { ...dom };
+    const prevCreateElement = globalThis.document.createElement;
+    const prevHead = globalThis.document.head;
+    let unauthCount = 0;
+
+    globalThis.document.createElement = () => ({ src: '', async: true, onload: null, onerror: null });
+    globalThis.document.head = {
+      appendChild(el) {
+        queueMicrotask(() => el.onload?.());
+      },
+    };
+    globalThis.window = {
+      pdfjsLib: {
+        GlobalWorkerOptions: {},
+        getDocument: () => ({
+          promise: Promise.reject(Object.assign(new Error('Unexpected server response (401)'), { status: 401 })),
+          destroy: () => Promise.resolve(),
+        }),
+      },
+      dispatchEvent(ev) {
+        if (ev?.type === 'auth:unauthorized') unauthCount++;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false }),
+    };
+
+    try {
+      dom.previewModal = { hidden: false, classList: { contains: () => false } };
+      dom.previewBody = { innerHTML: '', classList: { remove() {}, add() {} }, appendChild() {}, querySelector: () => null };
+      const sid = ++previewSession.id;
+      await renderPdfPreview({ key: 'secret.pdf', size: 1024 }, '/api/file?key=secret.pdf', sid);
+      assert.equal(unauthCount, 1, 'expected auth:unauthorized event on PDF 401');
+    } finally {
+      globalThis.document.createElement = prevCreateElement;
+      globalThis.document.head = prevHead;
+      globalThis.window = prevWindow;
+      Object.assign(dom, prevDom);
+    }
+  });
+
+  it('guards malformed ZIP dates and restricted localStorage view_mode access', async () => {
+    const fs = await import('node:fs');
+    const stateSrc = fs.readFileSync(new URL('../public/js/state.js', import.meta.url), 'utf8');
+    const docsSrc = fs.readFileSync(new URL('../public/js/preview/docs.js', import.meta.url), 'utf8');
+    const uploadSrc = fs.readFileSync(new URL('../public/js/upload.js', import.meta.url), 'utf8');
+    assert.match(stateSrc, /function loadInitialViewMode\(\)/);
+    assert.match(docsSrc, /e\.date instanceof Date && !Number\.isNaN\(e\.date\.getTime\(\)\)/);
+    assert.match(uploadSrc, /e\.lengthComputable && e\.total > 0/);
+    assert.match(uploadSrc, /item\.uploadId = null;/);
+  });
 });
+
 

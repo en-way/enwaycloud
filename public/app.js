@@ -2,9 +2,9 @@
  * public/app.js — R2 云盘前端入口协调模块 (原生 ES Modules · HttpOnly Cookie 会话版)
  */
 
-import { API, DIR_CACHE_TTL } from './js/config.js?v=20261227_09';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261227_09';
-import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261227_09';
+import { API, DIR_CACHE_TTL } from './js/config.js?v=20261227_10';
+import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261227_10';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261227_10';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -13,7 +13,7 @@ import {
   updateStorageUI,
   bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
-} from './js/cache.js?v=20261227_09';
+} from './js/cache.js?v=20261227_10';
 import {
   setLoading,
   renderBreadcrumb,
@@ -30,9 +30,9 @@ import {
   expandAncestors,
   setSearchQuery,
   clearSearchState,
-} from './js/ui.js?v=20261227_09';
-import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261227_09';
-import './js/upload.js?v=20261227_09';
+} from './js/ui.js?v=20261227_10';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261227_10';
+import './js/upload.js?v=20261227_10';
 import {
   closeMkdirModal,
   closeRenameModal,
@@ -47,7 +47,7 @@ import {
   isFabMenuOpen,
   abortActiveZipDownload,
   registerActionNavHandlers,
-} from './js/actions.js?v=20261227_09';
+} from './js/actions.js?v=20261227_10';
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });
@@ -163,6 +163,7 @@ function showApp() {
 }
 
 let isLoggingIn = false;
+let pendingLogoutPromise = null;
 dom.loginForm.addEventListener('submit', async e => {
   e.preventDefault();
   if (isLoggingIn) return;
@@ -177,6 +178,9 @@ dom.loginForm.addEventListener('submit', async e => {
   dom.loginError.hidden = true;
 
   try {
+    if (pendingLogoutPromise) {
+      await pendingLogoutPromise;
+    }
     const res = await apiFetch(API.auth, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -225,11 +229,15 @@ async function handleLogout() {
   // 先派发 auth:logout 让 upload.js 能在 Cookie 清除前尽力 abort 活跃/断点分片上传
   window.dispatchEvent(new CustomEvent('auth:logout'));
   const logoutReq = apiFetch(API.auth, { method: 'DELETE' }).catch(() => {});
+  pendingLogoutPromise = logoutReq;
   resetClientSessionState();
   showLogin();
   try {
     await logoutReq;
   } finally {
+    if (pendingLogoutPromise === logoutReq) {
+      pendingLogoutPromise = null;
+    }
     isLoggingOut = false;
   }
 }
@@ -265,11 +273,11 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
   const prevPrefix = state.currentPrefix;
   state.loading = true;
   state.currentPrefix = prefix;
-  if (prefix !== prevPrefix) {
+  if (prefix && (prefix !== prevPrefix || forceRefresh)) {
     expandAncestors(prefix);
   }
   state.typeFilter = 'all';
-  if (prefix !== prevPrefix || (!forceRefresh && prefix === '' && state.searchQuery)) {
+  if (prefix !== prevPrefix || (!forceRefresh && state.searchQuery)) {
     clearSearchState();
   }
   state.selectedKeys.clear();
@@ -282,9 +290,9 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
     if (vData) {
       state.folders = vData.folders;
       state.files = vData.files;
-      renderFileList();
       state.loading = false;
       setLoading(false);
+      renderFileList();
       return;
     }
   }
@@ -294,30 +302,33 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
   if (!forceRefresh && cached && (Date.now() - cached.timestamp < DIR_CACHE_TTL)) {
     state.folders = cached.folders || [];
     state.files = cached.files || [];
-    renderFileList();
     state.loading = false;
     setLoading(false);
+    renderFileList();
     return;
   }
 
   setLoading(true);
 
-  // 3. 构建请求 URL：整盘首次加载或根目录强制刷新时优先扫描 ?all=1
-  const shouldTryAll = (prefix === '' && (!state.isVirtualTree || forceRefresh));
+  // 3. 构建请求 URL：首次根加载或任意目录强制刷新时均优先尝试 ?all=1 重建全盘虚拟树（超 1000 项自动降级当前目录）
+  const shouldTryAll = forceRefresh || (prefix === '' && !state.isVirtualTree);
   const reqUrl = shouldTryAll
     ? `${API.files}?all=1${forceRefresh ? '&refresh=1' : ''}`
     : `${API.files}?prefix=${encodeURIComponent(prefix)}${forceRefresh ? '&refresh=1' : ''}`;
 
   const inFlightKey = reqUrl;
   if (inFlightRequests.has(inFlightKey)) {
+    let joinedResult = null;
     try {
-      await inFlightRequests.get(inFlightKey);
+      joinedResult = await inFlightRequests.get(inFlightKey);
     } catch (_) {}
     if (isActiveView()) {
       const vData = (!forceRefresh && state.isVirtualTree && state.allObjects)
         ? extractVirtualDir(prefix)
         : null;
       const joinedCache = dirCache.get(prefix);
+      state.loading = false;
+      setLoading(false);
       if (vData) {
         state.folders = vData.folders;
         state.files = vData.files;
@@ -326,9 +337,14 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
         state.folders = joinedCache.folders || [];
         state.files = joinedCache.files || [];
         renderFileList();
+      } else if (joinedResult && Array.isArray(joinedResult.files)) {
+        state.folders = joinedResult.folders || [];
+        state.files = joinedResult.files;
+        if (joinedResult.isTruncatedDir) {
+          showToast('当前目录项超过 1,000 个，降级模式仅显示前 1,000 项', 'warning', 4500);
+        }
+        renderFileList();
       }
-      state.loading = false;
-      setLoading(false);
     }
     return;
   }
@@ -353,18 +369,18 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
             dom.loginError.hidden = false;
           }
         }
-        return;
+        return null;
       }
-      if (!isSessionAlive()) return;
+      if (!isSessionAlive()) return null;
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         if (isActiveView()) {
           showToast(data.error || '获取文件列表失败', 'error');
         }
-        return;
+        return null;
       }
       const data = await res.json();
-      if (!isSessionAlive()) return;
+      if (!isSessionAlive()) return null;
 
       let nextFolders = [];
       let nextFiles = [];
@@ -383,16 +399,16 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
 
           const dirUrl = `${API.files}?prefix=${encodeURIComponent(prefix)}${forceRefresh ? '&refresh=1' : ''}`;
           const dirRes = await apiFetch(dirUrl);
-          if (!isSessionAlive()) return;
+          if (!isSessionAlive()) return null;
           if (!dirRes.ok) {
             const errData = await dirRes.json().catch(() => ({}));
             if (isActiveView()) {
-              showToast(errData.error || '获取根目录列表失败', 'error');
+              showToast(errData.error || '获取目录列表失败', 'error');
             }
-            return;
+            return null;
           }
           const dirData = await dirRes.json();
-          if (!isSessionAlive()) return;
+          if (!isSessionAlive()) return null;
           nextFolders = dirData.folders || [];
           nextFiles = dirData.files || [];
           isTruncatedDir = Boolean(dirData.truncated);
@@ -417,7 +433,7 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
         isTruncatedDir = Boolean(data.truncated);
       }
 
-      if (!isSessionAlive()) return;
+      if (!isSessionAlive()) return null;
 
       // 只要仍处于同一登录会话，始终写入 dirCache（修复 A -> B -> A 并发合并丢响应回归）
       if (!isTruncatedDir) {
@@ -429,24 +445,28 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
         saveDirCacheToStorage();
       }
 
-      // 仅当前仍停留在目标目录时才更新视图状态与 DOM
+      // 仅当前仍停留在目标目录时才更新视图状态与 DOM（先置 loading=false 再渲染，确保空目录提示与降级态正确显示）
       if (isActiveView()) {
         state.folders = nextFolders;
         state.files = nextFiles;
+        state.loading = false;
+        setLoading(false);
         if (isTruncatedDir) {
           showToast('当前目录项超过 1,000 个，降级模式仅显示前 1,000 项', 'warning', 4500);
         }
         renderFileList();
       }
+      return { folders: nextFolders, files: nextFiles, isTruncatedDir };
     } catch (err) {
       if (isActiveView()) {
         showToast('网络错误：' + err.message, 'error');
       }
+      return null;
     } finally {
       if (inFlightRequests.get(inFlightKey) === fetchPromise) {
         inFlightRequests.delete(inFlightKey);
       }
-      if (seq === loadSeq) {
+      if (seq === loadSeq && state.loading) {
         state.loading = false;
         setLoading(false);
       }
@@ -460,14 +480,14 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
 // ─── 视图切换、排序与防抖刷新 ─────────────────────────────────────────────────
 dom.btnViewList.addEventListener('click', () => {
   state.viewMode = 'list';
-  localStorage.setItem('view_mode', 'list');
+  try { localStorage.setItem('view_mode', 'list'); } catch (_) {}
   applyViewMode();
   renderFileList();
 });
 
 dom.btnViewGrid.addEventListener('click', () => {
   state.viewMode = 'grid';
-  localStorage.setItem('view_mode', 'grid');
+  try { localStorage.setItem('view_mode', 'grid'); } catch (_) {}
   applyViewMode();
   renderFileList();
 });
@@ -486,7 +506,8 @@ document.querySelectorAll('.file-table th[data-sort]').forEach(th => {
 });
 
 let lastRefreshTime = 0;
-dom.btnRefresh.addEventListener('click', () => {
+function triggerManualRefresh() {
+  if (state.loading) return;
   const now = Date.now();
   if (now - lastRefreshTime < 1500) {
     showToast('操作过于频繁，请稍候再刷新', 'warning');
@@ -495,7 +516,9 @@ dom.btnRefresh.addEventListener('click', () => {
   lastRefreshTime = now;
   clearDirCache();
   loadFiles(state.currentPrefix, true);
-});
+}
+
+dom.btnRefresh.addEventListener('click', triggerManualRefresh);
 
 // ─── 键盘快捷键支持 ────────────────────────────────────────────────────────────
 document.addEventListener('keydown', e => {
@@ -540,8 +563,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r' && !e.shiftKey)) {
     if (!dom.app.hidden && !anyModalOpen) {
       e.preventDefault();
-      clearDirCache();
-      loadFiles(state.currentPrefix, true);
+      triggerManualRefresh();
     }
   }
 });

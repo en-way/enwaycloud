@@ -3,12 +3,12 @@
  * 图片相册级预览（普通图片 + heic-to 解码 / 缩放旋转拖拽 / 左右切换 / 后台预解码）
  */
 
-import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js?v=20261227_09';
-import { dom } from '../state.js?v=20261227_09';
-import { apiFetch, buildMediaUrl, downloadFile } from '../api.js?v=20261227_09';
-import { getHeicCache, setHeicCache } from '../cache.js?v=20261227_09';
-import { getCurrentOrderedFiles } from '../ui.js?v=20261227_09';
-import { loadHeicToModule } from '../vendor-loader.js?v=20261227_09';
+import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js?v=20261227_10';
+import { dom } from '../state.js?v=20261227_10';
+import { apiFetch, buildMediaUrl, downloadFile } from '../api.js?v=20261227_10';
+import { getHeicCache, setHeicCache } from '../cache.js?v=20261227_10';
+import { getCurrentOrderedFiles } from '../ui.js?v=20261227_10';
+import { loadHeicToModule } from '../vendor-loader.js?v=20261227_10';
 import {
   previewSession,
   setPreviewCleanup,
@@ -16,7 +16,7 @@ import {
   isPreviewSessionActive,
   hasHigherModalOpen,
   renderPreviewFallback,
-} from './session.js?v=20261227_09';
+} from './session.js?v=20261227_10';
 
 function scheduleNextHeicPrefetch(gallery, currentIndex, sessionId, slideToken) {
   cancelHeicPrefetch();
