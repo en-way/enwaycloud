@@ -9,25 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261227_09';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_09';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261227_09';
+} from './config.js?v=20261227_10';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_10';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261227_10';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261227_09';
+} from './cache.js?v=20261227_10';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20261227_09';
+} from './ui.js?v=20261227_10';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261227_09';
+} from './actions/zip.js?v=20261227_10';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -36,11 +36,11 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261227_09';
+} from './actions/mobile.js?v=20261227_10';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261227_09';
+} from './actions/share.js?v=20261227_10';
 
 export {
   deduplicateSelectedKeys,
@@ -620,6 +620,7 @@ async function submitMove() {
       const folderDisplay = getFileName(k.slice(0, -1));
       const folderName = folderDisplay + '/';
       const toKey = destPrefix + folderName;
+      if (toKey === k) continue;
 
       if (checkTargetExists(toKey, true, destPrefix)) {
         showToast(`目标目录已存在同名文件夹 "${folderDisplay}"，已取消移动以避免覆盖`, 'error');
@@ -643,6 +644,7 @@ async function submitMove() {
     } else {
       const fileName = getFileName(k);
       const toKey = destPrefix + fileName;
+      if (toKey === k) continue;
 
       if (checkTargetExists(toKey, false, destPrefix)) {
         showToast(`目标目录已存在同名文件 "${fileName}"，已取消移动以避免覆盖`, 'error');
@@ -652,6 +654,12 @@ async function submitMove() {
       mappings.push({ from: k, to: toKey, isFolder: false });
       directItems.push({ from: k, to: toKey });
     }
+  }
+
+  if (mappings.length === 0) {
+    closeMoveModal();
+    showToast('所选项目均已在目标目录中', 'info');
+    return;
   }
 
   isMoving = true;

@@ -17,8 +17,8 @@ import {
   formatSize,
   getFileCategory,
   escapeHtml,
-} from './config.js?v=20261227_09';
-import { state, dom, saveVirtualTreeToStorage } from './state.js?v=20261227_09';
+} from './config.js?v=20261227_10';
+import { state, dom, saveVirtualTreeToStorage } from './state.js?v=20261227_10';
 
 const STORAGE_CATEGORIES = [
   { key: 'image',   label: '图片',   color: '#34C759' },

@@ -716,3 +716,180 @@ describe('PR #7 zero-bug backend regressions', () => {
   });
 });
 
+describe('PR #8 final verification backend regressions', () => {
+  let cache;
+
+  beforeEach(() => {
+    cache = createMemoryCache();
+    globalThis.caches = { default: cache };
+  });
+
+  afterEach(() => {
+    delete globalThis.caches;
+  });
+
+  it('caps batchDelete expandFolders list subrequests at 16 and deduplicates nested folder prefixes', async () => {
+    const initial = {};
+    for (let i = 0; i < 20; i++) {
+      initial[`f${String(i).padStart(2, '0')}/a.txt`] = 'x';
+    }
+    const bucket = createMemoryBucket(initial);
+
+    // 20 disjoint folders exceeds the 16-list budget -> 413 before blowing Workers 50-subrequest cap
+    const keys20 = Array.from({ length: 20 }, (_, i) => `f${String(i).padStart(2, '0')}/`);
+    const overRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?action=batchDelete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: keys20, expandFolders: true }),
+    }), { R2_BUCKET: bucket }));
+    assert.equal(overRes.status, 413);
+    assert.ok(bucket.stats.list <= 16, `expected <= 16 list calls, got ${bucket.stats.list}`);
+
+    // Nested folders (a/ + a/sub/ + a/sub/deep/) deduplicate into a single prefix list call
+    const nestedBucket = createMemoryBucket({ 'a/1.txt': '1', 'a/sub/2.txt': '2', 'a/sub/deep/3.txt': '3' });
+    const dedupRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?action=batchDelete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keys: ['a/', 'a/sub/', 'a/sub/deep/'], expandFolders: true }),
+    }), { R2_BUCKET: nestedBucket }));
+    assert.equal(dedupRes.status, 200);
+    assert.equal(nestedBucket.stats.list, 1);
+  });
+
+  it('enforces strong ETag comparison on If-Match (412 on weak W/ tag on both miss and cache hit)', async () => {
+    const bucket = createMemoryBucket({ 'doc.txt': { body: '0123456789', etag: 'abc123' } });
+    const origGet = bucket.get.bind(bucket);
+    bucket.get = async (key, opts) => {
+      const obj = await origGet(key);
+      if (!obj) return null;
+      const ifMatch = opts?.onlyIf instanceof Headers ? opts.onlyIf.get('If-Match') : null;
+      const quoted = obj.etag.startsWith('"') ? obj.etag : `"${obj.etag}"`;
+      if (ifMatch && ifMatch !== '*' && (ifMatch.startsWith('W/') || ifMatch !== quoted)) {
+        return { key: obj.key, size: obj.size, etag: obj.etag, httpEtag: quoted, uploaded: obj.uploaded, httpMetadata: obj.httpMetadata };
+      }
+      return obj;
+    };
+
+    // Cache miss with weak If-Match must return 412 (not 304)
+    const missWeak = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=doc.txt', {
+      headers: { 'If-Match': 'W/"abc123"' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(missWeak.status, 412);
+
+    // Warm Edge Cache
+    const warmCtx = makeContext(new Request('https://drive.example.com/api/file?key=doc.txt'), { R2_BUCKET: bucket });
+    const warmRes = await fileOnRequest(warmCtx);
+    assert.equal(warmRes.status, 200);
+    await warmRes.text();
+    await warmCtx.flush();
+
+    // Cache hit with weak If-Match must return 412 (not 200)
+    const hitWeak = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=doc.txt', {
+      headers: { 'If-Match': 'W/"abc123"' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(hitWeak.status, 412);
+  });
+
+  it('evaluates conditional preconditions before Range on Edge Cache hits', async () => {
+    const bucket = createMemoryBucket({ 'video.bin': { body: '0123456789', etag: 'v2' } });
+    const warmCtx = makeContext(new Request('https://drive.example.com/api/file?key=video.bin'), { R2_BUCKET: bucket });
+    const warmRes = await fileOnRequest(warmCtx);
+    await warmRes.arrayBuffer();
+    await warmCtx.flush();
+
+    const rangeIfMatchFail = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=video.bin', {
+      headers: { Range: 'bytes=0-3', 'If-Match': '"v1"' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(rangeIfMatchFail.status, 412);
+
+    const rangeIfNoneMatch = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=video.bin', {
+      headers: { Range: 'bytes=0-3', 'If-None-Match': '"v2"' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(rangeIfNoneMatch.status, 304);
+  });
+
+  it('purges parent directory Edge Cache when moving a virtual folder with no 0-byte placeholder', async () => {
+    const bucket = createMemoryBucket({ 'photos/a.jpg': 'IMG' });
+    const deletedUrls = [];
+    const origDelete = cache.delete.bind(cache);
+    cache.delete = async req => {
+      deletedUrls.push(req.url);
+      return origDelete(req);
+    };
+
+    const moveCtx = makeContext(new Request('https://drive.example.com/api/file?action=move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [
+          { from: 'photos/a.jpg', to: 'gallery/a.jpg' },
+          { from: 'photos/', to: 'gallery/' },
+        ],
+      }),
+    }), { R2_BUCKET: bucket });
+    const res = await fileOnRequest(moveCtx);
+    await moveCtx.flush();
+    assert.equal(res.status, 200);
+    assert.ok(
+      deletedUrls.some(u => u === 'https://drive.example.com/api/files'),
+      `expected root /api/files cache purge for virtual folder rename, got: ${deletedUrls.join(', ')}`
+    );
+  });
+
+  it('cancels unconsumed 0-byte R2 body streams during move and bounds expandFolder list to 1 call', async () => {
+    const bucket = createMemoryBucket({ 'empty-dir/': '' });
+    let canceled = false;
+    const origGet = bucket.get.bind(bucket);
+    bucket.get = async key => {
+      const obj = await origGet(key);
+      if (!obj) return null;
+      return {
+        ...obj,
+        body: {
+          locked: false,
+          async cancel() { canceled = true; },
+        },
+      };
+    };
+
+    const res = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?action=move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ from: 'empty-dir/', to: 'renamed-dir/' }] }),
+    }), { R2_BUCKET: bucket }));
+    assert.equal(res.status, 200);
+    assert.equal(canceled, true, 'expected 0-byte srcObj.body to be canceled');
+
+    // expandFolder over >6 items stops after a single bounded list call
+    const bigBucket = createMemoryBucket(
+      Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`big/f${i}.txt`, 'v']))
+    );
+    const expandRes = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?action=move', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ from: 'big/', to: 'big2/', expandFolder: true }] }),
+    }), { R2_BUCKET: bigBucket }));
+    assert.equal(expandRes.status, 400);
+    assert.equal(bigBucket.stats.list, 1);
+  });
+
+  it('returns RFC 9110 exact Content-Range bytes */<size> on 416 without If-Range', async () => {
+    const bucket = createMemoryBucket({ 'ten.txt': { body: '0123456789', etag: 't1' } });
+    const origGet = bucket.get.bind(bucket);
+    bucket.get = async (key, opts) => {
+      if (opts?.range instanceof Headers && opts.range.get('Range')) {
+        throw new Error('RangeNotSatisfiable');
+      }
+      return origGet(key);
+    };
+
+    const res = await fileOnRequest(makeContext(new Request('https://drive.example.com/api/file?key=ten.txt', {
+      headers: { Range: 'bytes=50-60' },
+    }), { R2_BUCKET: bucket }));
+    assert.equal(res.status, 416);
+    assert.equal(res.headers.get('Content-Range'), 'bytes */10');
+    assert.equal(res.headers.get('Cache-Control'), 'private, no-store');
+  });
+});
+
+

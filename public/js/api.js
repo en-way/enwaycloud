@@ -3,8 +3,8 @@
  * 同源 Cookie 会话网络请求、媒体直链构造、Toast 通知与二次确认弹窗
  */
 
-import { API, escapeHtml, getFileName } from './config.js?v=20261227_09';
-import { dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_09';
+import { API, escapeHtml, getFileName } from './config.js?v=20261227_10';
+import { dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_10';
 
 export function buildMediaUrl(key, version) {
   const url = new URL(API.file, location.origin);

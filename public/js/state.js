@@ -3,7 +3,7 @@
  * 全局应用状态、DOM 引用缓存与全盘虚拟树持久化读写
  */
 
-import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261227_09';
+import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261227_10';
 
 // 清理历史版本遗留在 localStorage 中的明文密码（安全迁移）
 try {
@@ -32,12 +32,20 @@ function loadInitialUsedBytes() {
   }
 }
 
+function loadInitialViewMode() {
+  try {
+    return localStorage.getItem('view_mode') || 'list';
+  } catch (_) {
+    return 'list';
+  }
+}
+
 export const state = {
   currentPrefix:       '',
   files:               [],
   folders:             [],
   selectedKeys:        new Set(),
-  viewMode:            localStorage.getItem('view_mode') || 'list',
+  viewMode:            loadInitialViewMode(),
   sortKey:             'name',
   sortDir:             'asc',
   uploadQueue:         [],

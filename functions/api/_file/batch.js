@@ -113,9 +113,29 @@ export async function handleBatchDelete(request, env, context) {
 
     // 仅在前端未持有全盘虚拟树（超大盘降级模式 expandFolders=true）且包含目录时，由后端展开目录子项
     if (expandFolders) {
-      const folderKeys = Array.from(keySet).filter(k => k.endsWith('/'));
+      // 排序并剔除已被父目录前缀覆盖的嵌套子目录，避免重复 list 浪费子请求预算
+      const rawFolders = Array.from(keySet).filter(k => k.endsWith('/')).sort();
+      const folderKeys = [];
+      for (const fKey of rawFolders) {
+        if (!folderKeys.some(parent => fKey.startsWith(parent))) {
+          folderKeys.push(fKey);
+        }
+      }
+      // 16 list + 1 delete + <=24 cache.delete = <=41 < 50（严格守住 Workers Free 子请求上限）
+      const MAX_BATCH_DELETE_LIST_CALLS = 16;
+      let remainingListCalls = MAX_BATCH_DELETE_LIST_CALLS;
       for (const fKey of folderKeys) {
-        const { objects, truncated } = await listAllUnderPrefix(env.R2_BUCKET, fKey);
+        if (remainingListCalls <= 0) {
+          return jsonResponse({ error: '单次展开删除的文件夹数量过多（超出安全子请求上限），请减少勾选数量后分批删除' }, 413);
+        }
+        const remainingObjBudget = Math.max(1, 1001 - keySet.size);
+        const { objects, truncated, pagesUsed } = await listAllUnderPrefix(
+          env.R2_BUCKET,
+          fKey,
+          Math.min(2, remainingListCalls),
+          { maxObjects: remainingObjBudget }
+        );
+        remainingListCalls -= (pagesUsed || 1);
         if (truncated) {
           return jsonResponse({ error: `文件夹「${fKey}」内对象数量超出单次展开上限，请进入子目录分批删除` }, 413);
         }
@@ -221,9 +241,17 @@ export async function handleMove(request, env, context) {
 
       if (item.expandFolder && fromKey.endsWith('/') && toKey.endsWith('/')) {
         usedExpandFolder = true;
-        const { objects: objs, truncated } = await listAllUnderPrefix(env.R2_BUCKET, fromKey);
-        if (truncated) {
-          return jsonResponse({ error: `文件夹「${fromKey}」内对象数量超出单次展开上限，请分批移动` }, 413);
+        const { objects: objs, truncated } = await listAllUnderPrefix(
+          env.R2_BUCKET,
+          fromKey,
+          1,
+          { limit: MAX_EXPANDED_MOVE_ITEMS + 1, maxObjects: MAX_EXPANDED_MOVE_ITEMS + 1 }
+        );
+        if (truncated || objs.length > MAX_EXPANDED_MOVE_ITEMS) {
+          return jsonResponse(
+            { error: `目录内对象超过单次安全移动上限（${MAX_EXPANDED_MOVE_ITEMS} 项），请先展开列表后分片移动` },
+            400
+          );
         }
         if (objs.length === 0) {
           expandedItems.push({ from: fromKey, to: toKey });
@@ -302,6 +330,7 @@ export async function handleMove(request, env, context) {
           continue;
         }
 
+        let srcObj = null;
         try {
           if (!allowOverwrite) {
             const dstExisting = typeof env.R2_BUCKET.head === 'function'
@@ -316,9 +345,10 @@ export async function handleMove(request, env, context) {
             }
           }
 
-          const srcObj = await env.R2_BUCKET.get(fromKey);
+          srcObj = await env.R2_BUCKET.get(fromKey);
           if (!srcObj) {
             if (fromKey.endsWith('/')) {
+              affectedCacheKeys.push(fromKey, toKey);
               results[idx] = { from: fromKey, to: toKey, success: true, virtualFolder: true };
               continue;
             }
@@ -326,7 +356,14 @@ export async function handleMove(request, env, context) {
             continue;
           }
 
-          const objBody = (srcObj.size === 0 || !srcObj.body) ? '' : srcObj.body;
+          let objBody = '';
+          if (srcObj.size === 0 || !srcObj.body) {
+            if (srcObj.body && typeof srcObj.body.cancel === 'function' && !srcObj.body.locked) {
+              try { await srcObj.body.cancel(); } catch (_) {}
+            }
+          } else {
+            objBody = srcObj.body;
+          }
           const nextContentType = toKey.endsWith('/')
             ? 'application/x-directory'
             : inferContentType(toKey, srcObj.httpMetadata || {});
@@ -337,6 +374,9 @@ export async function handleMove(request, env, context) {
           };
           const putResult = await env.R2_BUCKET.put(toKey, objBody, putOptions);
           if (!allowOverwrite && putResult === null) {
+            if (srcObj.body && typeof srcObj.body.cancel === 'function' && !srcObj.body.locked) {
+              try { await srcObj.body.cancel(); } catch (_) {}
+            }
             results[idx] = { from: fromKey, to: toKey, success: false, status: 409, conflict: true, error: '目标路径已存在同名对象（并发冲突）' };
             continue;
           }
@@ -345,6 +385,9 @@ export async function handleMove(request, env, context) {
           affectedCacheKeys.push(fromKey, toKey);
           results[idx] = { from: fromKey, to: toKey, success: true };
         } catch (itemErr) {
+          if (srcObj?.body && typeof srcObj.body.cancel === 'function' && !srcObj.body.locked) {
+            try { await srcObj.body.cancel(); } catch (_) {}
+          }
           logStructured('error', 'file.move_item_failed', {
             requestId,
             fromKey,

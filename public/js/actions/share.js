@@ -3,9 +3,9 @@
  * 单文件免数据库 HMAC 下载直链生成弹窗控制（单一链接、打开即下载、多档有效期与一键复制）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_09';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261227_09';
-import { apiFetch, showToast } from '../api.js?v=20261227_09';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_10';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261227_10';
+import { apiFetch, showToast } from '../api.js?v=20261227_10';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
