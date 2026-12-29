@@ -10,14 +10,14 @@ import {
   getFileType,
   renderFileBadge,
   escapeHtml,
-} from '../config.js?v=20261229_04';
+} from '../config.js?v=20261229_05';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20261229_04';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_04';
+} from '../state.js?v=20261229_05';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_05';
 
 let shareManagerHandlers = {
   onBeforeOpen: () => {},
@@ -36,6 +36,7 @@ let totalCount = 0;
 let listRequestSeq = 0;
 let badgeRequestSeq = 0;
 let isCleaningUp = false;
+const revokingShareIds = new Set();
 
 const REVOKE_REASON_LABELS = {
   manual: '手动撤销',
@@ -295,6 +296,7 @@ export async function loadShareManagerList() {
 }
 
 async function handleRevokeShare(id) {
+  if (revokingShareIds.has(id)) return;
   const item = shareItems.find(s => s.id === id);
   if (!item || item.status === 'revoked') return;
   const fileName = getFileName(item.key);
@@ -304,8 +306,9 @@ async function handleRevokeShare(id) {
     `撤销后「${fileName}」的该分享链接将立即失效（HTTP 410），不会影响云盘中的原文件。`,
     { okText: '确认撤销', variant: 'danger' }
   );
-  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden || revokingShareIds.has(id)) return;
 
+  revokingShareIds.add(id);
   try {
     const res = await apiFetch(`${API.share}?id=${encodeURIComponent(id)}`, {
       method: 'DELETE',
@@ -315,22 +318,29 @@ async function handleRevokeShare(id) {
     if (!res.ok) {
       throw new Error(data.error || data.message || `HTTP ${res.status}`);
     }
-    const prevStatus = item.status;
-    item.status = 'revoked';
-    item.revokedAt = data.revokedAt || new Date().toISOString();
-    item.revokeReason = data.revokeReason || 'manual';
-    if (!data.alreadyRevoked) {
-      if (prevStatus === 'active') activeCount = Math.max(0, activeCount - 1);
-      else if (prevStatus === 'expired') expiredCount = Math.max(0, expiredCount - 1);
-      else if (prevStatus === 'exhausted') exhaustedCount = Math.max(0, exhaustedCount - 1);
-      revokedCount += 1;
+    const currentItem = shareItems.find(s => s.id === id);
+    if (currentItem) {
+      const prevStatus = currentItem.status;
+      currentItem.status = 'revoked';
+      currentItem.revokedAt = data.revokedAt || new Date().toISOString();
+      currentItem.revokeReason = data.revokeReason || 'manual';
+      if (!data.alreadyRevoked && prevStatus !== 'revoked') {
+        if (prevStatus === 'active') activeCount = Math.max(0, activeCount - 1);
+        else if (prevStatus === 'expired') expiredCount = Math.max(0, expiredCount - 1);
+        else if (prevStatus === 'exhausted') exhaustedCount = Math.max(0, exhaustedCount - 1);
+        revokedCount += 1;
+      }
+      setShareActiveBadge(activeCount);
+      renderShareManagerList();
+    } else {
+      loadShareManagerList();
     }
-    setShareActiveBadge(activeCount);
-    renderShareManagerList();
     showToast('分享链接已撤销', 'success');
   } catch (err) {
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast(err?.message || '撤销分享链接失败', 'error');
+  } finally {
+    revokingShareIds.delete(id);
   }
 }
 
@@ -406,6 +416,8 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.addEventListener('auth:logout', () => {
     listRequestSeq++;
     badgeRequestSeq++;
+    revokingShareIds.clear();
+    isCleaningUp = false;
     shareItems = [];
     activeCount = 0;
     expiredCount = 0;

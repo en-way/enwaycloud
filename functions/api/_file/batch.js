@@ -414,7 +414,14 @@ export async function handleMove(request, env, context) {
             continue;
           }
 
-          copiedEntries.push({ fromKey, toKey });
+          copiedEntries.push({
+            fromKey,
+            toKey,
+            size: Number(putResult?.size ?? srcObj.size ?? 0),
+            etag: putResult?.etag || null,
+            contentType: nextContentType,
+            uploadedAt: putResult?.uploaded || new Date(),
+          });
           affectedCacheKeys.push(fromKey, toKey);
           results[idx] = { from: fromKey, to: toKey, success: true };
         } catch (itemErr) {
@@ -460,13 +467,29 @@ export async function handleMove(request, env, context) {
         purgeEdgeCache(context, request.url, affectedCacheKeys);
       }
       if (env.DB && copiedEntries.length > 0) {
-        const moveMappings = copiedEntries.map(e => ({ from: e.fromKey, to: e.toKey }));
+        const cleanupFailedSet = new Set(cleanupFailedKeys);
+        const moveMappings = copiedEntries.map(e => ({
+          from: e.fromKey,
+          to: e.toKey,
+          size: e.size,
+          etag: e.etag,
+          contentType: e.contentType,
+          uploadedAt: e.uploadedAt,
+          keepSource: cleanupFailedSet.has(e.fromKey),
+        }));
         const oldKeys = copiedEntries.map(e => e.fromKey);
-        await Promise.all([
+        const overwrittenToKeys = allowOverwrite ? copiedEntries.map(e => e.toKey) : [];
+        const d1Tasks = [
           runD1IndexWrite(env.DB, requestId, 'move.objects', () => moveIndexedObjects(env.DB, moveMappings)),
           runD1SideEffect(requestId, 'move.file_meta', () => moveFileMeta(env.DB, moveMappings)),
           runD1SideEffect(requestId, 'move.revoke_shares', () => revokeSharesByKeys(env.DB, oldKeys, 'moved')),
-        ]);
+        ];
+        if (overwrittenToKeys.length > 0) {
+          d1Tasks.push(
+            runD1SideEffect(requestId, 'move.revoke_overwritten_shares', () => revokeSharesByKeys(env.DB, overwrittenToKeys, 'overwritten'))
+          );
+        }
+        await Promise.all(d1Tasks);
         recordAuditLog(context, env, request, {
           action: 'file.move',
           targetKey: `${moveMappings[0].from} → ${moveMappings[0].to}`,

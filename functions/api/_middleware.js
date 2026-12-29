@@ -16,6 +16,7 @@ import {
   timingSafeEqualStr,
   verifySessionTokenDetails,
   parseCookie,
+  normalizeIpForRateLimit,
   logStructured,
   SESSION_COOKIE_NAME,
 } from './_utils.js';
@@ -23,8 +24,23 @@ import {
   getSessionCheck,
   upsertActiveSession,
   touchActiveSession,
+  hashIpOrRateKey,
+  incrementRateLimit,
+  clearRateLimit,
+  recordAuditLog,
   SESSION_TOUCH_INTERVAL_SECONDS,
 } from './_d1.js';
+
+const MAX_BEARER_FAILURES = 8;
+const BEARER_WINDOW_SECONDS = 300;
+
+function getClientIp(request) {
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  if (cfIp && cfIp.trim()) return normalizeIpForRateLimit(cfIp);
+  const xff = request.headers.get('X-Forwarded-For');
+  if (xff && xff.trim()) return normalizeIpForRateLimit(xff.split(',')[0]);
+  return 'unknown';
+}
 
 function normalizeOrigin(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -201,8 +217,57 @@ export async function onRequest(context) {
     const authHeader = request.headers.get('Authorization');
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const bearerPwd = authHeader.slice(7).trim();
+      let bearerRateKey = null;
+      let bearerAttempt = null;
+      if (env.DB) {
+        bearerRateKey = await hashIpOrRateKey('bearer', getClientIp(request), env);
+        try {
+          bearerAttempt = await incrementRateLimit(env.DB, bearerRateKey, BEARER_WINDOW_SECONDS);
+        } catch (err) {
+          logStructured('warn', 'auth.bearer_rate_limit_failed', {
+            requestId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return applyFinalHeaders(
+            jsonResponse({ error: 'Service Unavailable', message: '限流服务暂时不可用，请稍后重试' }, 503),
+            corsHeaders,
+            requestId
+          );
+        }
+        if (Number(bearerAttempt.count || 0) > MAX_BEARER_FAILURES) {
+          const retryAfter = Math.max(1, Math.ceil((Number(bearerAttempt.resetAt || Date.now()) - Date.now()) / 1000));
+          return applyFinalHeaders(
+            jsonResponse({ error: 'Too Many Requests', message: '鉴权失败次数过多，请稍后再试', retryAfter }, 429, { 'Retry-After': String(retryAfter) }),
+            corsHeaders,
+            requestId
+          );
+        }
+      }
       if (bearerPwd) {
         isAuthenticated = await timingSafeEqualStr(bearerPwd, env.DRIVE_PASSWORD);
+      }
+      if (isAuthenticated) {
+        if (env.DB && bearerRateKey) {
+          await clearRateLimit(env.DB, bearerRateKey).catch(() => {});
+        }
+      } else if (env.DB && bearerAttempt) {
+        const failCount = Number(bearerAttempt.count || 1);
+        recordAuditLog(context, env, request, {
+          action: 'auth.bearer_fail',
+          detail: `Bearer 失败 ${failCount}/${MAX_BEARER_FAILURES}`,
+        });
+        if (env.DISABLE_AUTH_DELAY !== 'true') {
+          const delayMs = Math.min(1200, failCount * 150);
+          await new Promise(resolve => setTimeout(resolve, delayMs));
+        }
+        if (failCount >= MAX_BEARER_FAILURES) {
+          const retryAfter = Math.max(1, Math.ceil((Number(bearerAttempt.resetAt || Date.now()) - Date.now()) / 1000));
+          return applyFinalHeaders(
+            jsonResponse({ error: 'Too Many Requests', message: '鉴权失败次数过多，请稍后再试', retryAfter }, 429, { 'Retry-After': String(retryAfter) }),
+            corsHeaders,
+            requestId
+          );
+        }
       }
     }
   }

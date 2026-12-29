@@ -126,40 +126,13 @@ export function parseUserAgentInfo(rawUa) {
 export function maskClientIp(request) {
   const cfIp = (request?.headers?.get('CF-Connecting-IP') || '').trim();
   const xff = (request?.headers?.get('X-Forwarded-For') || '').split(',')[0].trim();
-  let ip = (cfIp || xff || '').toLowerCase();
-  if (!ip) return '';
-  const zoneIdx = ip.indexOf('%');
-  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d+)?$/.exec(ip);
+  const raw = (cfIp || xff || '').trim();
+  if (!raw) return '';
+  const norm = normalizeIpForRateLimit(raw);
+  if (!norm || norm === 'unknown') return '';
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(norm);
   if (v4) return `${v4[1]}.${v4[2]}.*.*`;
-  if (ip.includes(':')) {
-    const parts = ip.split('::');
-    if (parts.length <= 2) {
-      const hasDC = parts.length === 2;
-      const head = parts[0] ? parts[0].split(':').filter(Boolean) : [];
-      const tail = hasDC ? (parts[1] ? parts[1].split(':').filter(Boolean) : []) : [];
-      const missing = hasDC ? 8 - head.length - tail.length : 0;
-      if (missing >= 0) {
-        const full = hasDC ? [...head, ...Array(missing).fill('0'), ...tail] : head;
-        if (full.length === 8) {
-          // IPv4-mapped IPv6 ::ffff:a.b.c.d
-          if (
-            full.slice(0, 5).every(h => /^[0-9a-f]{1,4}$/.test(h) && parseInt(h, 16) === 0) &&
-            /^[0-9a-f]{1,4}$/.test(full[5]) &&
-            parseInt(full[5], 16) === 0xffff &&
-            /^[0-9a-f]{1,4}$/.test(full[6]) &&
-            /^[0-9a-f]{1,4}$/.test(full[7])
-          ) {
-            const hi = parseInt(full[6], 16);
-            return `${(hi >> 8) & 0xff}.${hi & 0xff}.*.*`;
-          }
-          const prefix = full.slice(0, 4).map(h => h.padStart(4, '0')).join(':');
-          return `${prefix}::/64`;
-        }
-      }
-    }
-    return 'IPv6';
-  }
+  if (norm.includes(':')) return norm.endsWith('/64') ? norm : 'IPv6';
   return '';
 }
 
@@ -205,9 +178,10 @@ export async function getSessionCheck(db, jti) {
   };
 }
 
-export async function upsertActiveSession(db, { jti, sessionVersion = 1, expiresAt, request, ignoreConflict = false }) {
+export async function upsertActiveSession(db, { jti, sessionVersion = 1, expiresAt, request, ignoreConflict = false, createdAt = null }) {
   if (!db || !jti) return;
   const t = nowSec();
+  const created = Number.isFinite(Number(createdAt)) && Number(createdAt) > 0 ? Math.floor(Number(createdAt)) : t;
   const exp = Number.isFinite(Number(expiresAt)) ? Math.floor(Number(expiresAt)) : (t + 7 * 86400);
   const { deviceLabel, browser } = parseUserAgentInfo(request?.headers?.get('User-Agent') || '');
   const ipMasked = maskClientIp(request);
@@ -219,14 +193,14 @@ export async function upsertActiveSession(db, { jti, sessionVersion = 1, expires
          (jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at, revoked_at)
        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL
        WHERE NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE jti = ? AND expires_at > ?)`
-    ).bind(jti, ver, deviceLabel, browser, ipMasked, location, t, t, exp, jti, t).run();
+    ).bind(jti, ver, deviceLabel, browser, ipMasked, location, created, t, exp, jti, t).run();
     return;
   }
   await db.prepare(
     `INSERT OR REPLACE INTO active_sessions
        (jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at, revoked_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
-  ).bind(jti, ver, deviceLabel, browser, ipMasked, location, t, t, exp).run();
+  ).bind(jti, ver, deviceLabel, browser, ipMasked, location, created, t, exp).run();
 }
 
 export async function touchActiveSession(db, jti, request) {
@@ -295,36 +269,46 @@ export async function revokeSingleActiveSession(db, targetJti) {
   return { ok: true, found: true, alreadyRevoked: row.revoked_at !== null && row.revoked_at !== undefined };
 }
 
-export async function revokeOtherActiveSessions(db, currentJti, sessionVersion = 1) {
-  if (!db || !currentJti) return 0;
+/**
+ * 原子递增 session_version（彻底作废所有其他已登/未登设备），保留当前设备创建时间供调用方换发新 Cookie
+ */
+export async function bumpSessionVersionAtomic(db, currentJti = '') {
+  if (!db) return { sessionVersion: 1, revokedCount: 0, currentCreatedAt: null };
   const t = nowSec();
-  const [, updateRes] = await db.batch([
-    db.prepare(
-      `INSERT OR REPLACE INTO revoked_sessions (jti, expires_at, revoked_at)
-       SELECT jti, expires_at, ? FROM active_sessions
-       WHERE jti != ? AND session_version = ? AND revoked_at IS NULL AND expires_at > ?`
-    ).bind(t, currentJti, sessionVersion, t),
-    db.prepare(
-      `UPDATE active_sessions SET revoked_at = ?
-       WHERE jti != ? AND session_version = ? AND revoked_at IS NULL AND expires_at > ?`
-    ).bind(t, currentJti, sessionVersion, t),
-  ]);
-  return Number(updateRes?.meta?.changes ?? 0);
-}
+  let currentCreatedAt = null;
+  if (currentJti) {
+    const existing = await db.prepare(
+      'SELECT created_at FROM active_sessions WHERE jti = ?'
+    ).bind(currentJti).first();
+    if (existing?.created_at) currentCreatedAt = Number(existing.created_at);
+  }
+  const countRow = currentJti
+    ? await db.prepare(
+        'SELECT COUNT(*) AS cnt FROM active_sessions WHERE jti != ? AND revoked_at IS NULL AND expires_at > ?'
+      ).bind(currentJti, t).first()
+    : null;
+  const revokedCount = Number(countRow?.cnt ?? 0);
 
-export async function bumpSessionVersion(db) {
-  if (!db) return 1;
-  const t = nowSec();
-  const next = (await getCurrentSessionVersion(db)) + 1;
+  const row = await db.prepare(
+    `INSERT INTO app_meta (key, value, updated_at) VALUES ('session_version', '2', ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value = CAST(CAST(app_meta.value AS INTEGER) + 1 AS TEXT),
+       updated_at = excluded.updated_at
+     RETURNING value`
+  ).bind(t).first();
+  const nextVer = parseInt(row?.value || '2', 10);
+  const safeNext = Number.isInteger(nextVer) && nextVer >= 2 ? nextVer : 2;
+
   await db.batch([
-    db.prepare(
-      `INSERT INTO app_meta (key, value, updated_at) VALUES ('session_version', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-    ).bind(String(next), t),
     db.prepare('DELETE FROM revoked_sessions'),
     db.prepare('DELETE FROM active_sessions'),
   ]);
-  return next;
+  return { sessionVersion: safeNext, revokedCount, currentCreatedAt };
+}
+
+export async function bumpSessionVersion(db) {
+  const { sessionVersion } = await bumpSessionVersionAtomic(db);
+  return sessionVersion;
 }
 
 // ─── 2. 全网强一致限流（登录 & 提取码共用） ──────────────────────────────────────
@@ -346,15 +330,13 @@ export async function incrementRateLimit(db, rateKey, windowSeconds) {
   if (!db || !rateKey) return { count: 1, resetAt: Date.now() + windowSeconds * 1000 };
   const nowMs = Date.now();
   const freshResetAt = nowMs + windowSeconds * 1000;
-  await db.prepare(
+  const row = await db.prepare(
     `INSERT INTO auth_attempts (rate_key, count, reset_at) VALUES (?, 1, ?)
      ON CONFLICT(rate_key) DO UPDATE SET
        count = CASE WHEN auth_attempts.reset_at <= ? THEN 1 ELSE auth_attempts.count + 1 END,
-       reset_at = CASE WHEN auth_attempts.reset_at <= ? THEN ? ELSE auth_attempts.reset_at END`
-  ).bind(rateKey, freshResetAt, nowMs, nowMs, freshResetAt).run();
-  const row = await db.prepare(
-    'SELECT count, reset_at FROM auth_attempts WHERE rate_key = ?'
-  ).bind(rateKey).first();
+       reset_at = CASE WHEN auth_attempts.reset_at <= ? THEN ? ELSE auth_attempts.reset_at END
+     RETURNING count, reset_at`
+  ).bind(rateKey, freshResetAt, nowMs, nowMs, freshResetAt).first();
   return {
     count: Number(row?.count || 1),
     resetAt: Number(row?.reset_at || freshResetAt),
@@ -363,9 +345,10 @@ export async function incrementRateLimit(db, rateKey, windowSeconds) {
 
 export async function clearRateLimit(db, rateKey) {
   if (!db || !rateKey) return;
-  await db.prepare('DELETE FROM auth_attempts WHERE rate_key = ?').bind(rateKey).run();
-  // 顺带惰性清理过期窗口，保持表精简
-  await db.prepare('DELETE FROM auth_attempts WHERE reset_at <= ?').bind(Date.now()).run();
+  await db.batch([
+    db.prepare('DELETE FROM auth_attempts WHERE rate_key = ?').bind(rateKey),
+    db.prepare('DELETE FROM auth_attempts WHERE reset_at <= ?').bind(Date.now()),
+  ]);
 }
 
 // ─── 3. 分享链接联动撤销 ────────────────────────────────────────────────────────
@@ -548,18 +531,46 @@ export async function deleteIndexedObjects(db, keys) {
   }
 }
 
+function nextPrefixUpperBound(prefix) {
+  if (!prefix) return '';
+  if (prefix.endsWith('/')) {
+    return `${prefix.slice(0, -1)}0`; // ASCII '/' (0x2F) + 1 = '0' (0x30)，在 SQLite BINARY UTF-8 排序下严格精确
+  }
+  const lastCode = prefix.charCodeAt(prefix.length - 1);
+  if (lastCode < 0x7f) {
+    return prefix.slice(0, -1) + String.fromCharCode(lastCode + 1);
+  }
+  return `${prefix}\u{10FFFF}`;
+}
+
 export async function moveIndexedObjects(db, mappings) {
   if (!db || !Array.isArray(mappings) || mappings.length === 0) return;
   const stmts = [];
-  for (const { from, to } of mappings) {
+  for (const entry of mappings) {
+    const { from, to, size, etag, contentType, uploadedAt, keepSource = false } = entry || {};
     if (!from || !to || from === to) continue;
-    stmts.push(
-      db.prepare(
-        `INSERT OR REPLACE INTO objects (key, size, etag, content_type, uploaded_at, is_dir, sync_token)
-         SELECT ?, size, etag, content_type, uploaded_at, ?, sync_token FROM objects WHERE key = ?`
-      ).bind(to, to.endsWith('/') ? 1 : 0, from)
-    );
-    stmts.push(db.prepare('DELETE FROM objects WHERE key = ?').bind(from));
+    const isDir = to.endsWith('/') ? 1 : 0;
+    if (etag !== undefined || size !== undefined || uploadedAt !== undefined) {
+      const uploadedIso = uploadedAt instanceof Date
+        ? uploadedAt.toISOString()
+        : (typeof uploadedAt === 'string' && uploadedAt ? uploadedAt : new Date().toISOString());
+      stmts.push(
+        db.prepare(
+          `INSERT OR REPLACE INTO objects (key, size, etag, content_type, uploaded_at, is_dir, sync_token)
+           VALUES (?, ?, ?, ?, ?, ?, NULL)`
+        ).bind(to, Number(size || 0), etag || null, contentType || null, uploadedIso, isDir)
+      );
+    } else {
+      stmts.push(
+        db.prepare(
+          `INSERT OR REPLACE INTO objects (key, size, etag, content_type, uploaded_at, is_dir, sync_token)
+           SELECT ?, size, etag, content_type, ?, ?, NULL FROM objects WHERE key = ?`
+        ).bind(to, new Date().toISOString(), isDir, from)
+      );
+    }
+    if (!keepSource) {
+      stmts.push(db.prepare('DELETE FROM objects WHERE key = ?').bind(from));
+    }
   }
   for (let i = 0; i < stmts.length; i += SQL_CHUNK_SIZE) {
     await db.batch(stmts.slice(i, i + SQL_CHUNK_SIZE));
@@ -590,10 +601,11 @@ export async function queryAllIndexedObjects(db, limit = 5000) {
 }
 
 export async function queryIndexedDir(db, prefix = '', limit = 1000) {
+  const upperBound = prefix ? nextPrefixUpperBound(prefix) : '';
   const rowsRes = prefix
     ? await db.prepare(
-        "SELECT key, size, etag, uploaded_at FROM objects WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC LIMIT 5001"
-      ).bind(`${escapeSqlLike(prefix)}%`).all()
+        'SELECT key, size, etag, uploaded_at FROM objects WHERE key >= ? AND key < ? ORDER BY key ASC LIMIT 5001'
+      ).bind(prefix, upperBound).all()
     : await db.prepare('SELECT key, size, etag, uploaded_at FROM objects ORDER BY key ASC LIMIT 5001').all();
   const rawRows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
   const queryTruncated = rawRows.length > 5000;
@@ -602,7 +614,7 @@ export async function queryIndexedDir(db, prefix = '', limit = 1000) {
   const files = [];
   for (const r of rows) {
     const key = r.key;
-    if (!key || key === prefix) continue;
+    if (!key || key === prefix || (prefix && !key.startsWith(prefix))) continue;
     const rel = key.slice(prefix.length);
     const slashIdx = rel.indexOf('/');
     if (slashIdx >= 0) {
@@ -622,6 +634,7 @@ export async function queryIndexedDir(db, prefix = '', limit = 1000) {
     folders,
     files: files.slice(0, limit),
     truncated: queryTruncated || files.length > limit,
+    queryTruncated,
     cursor: null,
     prefix,
   };
@@ -629,18 +642,25 @@ export async function queryIndexedDir(db, prefix = '', limit = 1000) {
 
 export async function searchIndexedObjects(db, query, limit = 200) {
   const terms = String(query || '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
-  if (terms.length === 0) return [];
+  if (terms.length === 0) return { files: [], truncated: false };
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
   const whereClauses = terms.map(() => "key LIKE ? ESCAPE '\\'").join(' AND ');
   const params = terms.map(t => `%${escapeSqlLike(t)}%`);
   const res = await db.prepare(
     `SELECT key, size, etag, uploaded_at, is_dir FROM objects WHERE is_dir = 0 AND ${whereClauses} ORDER BY key ASC LIMIT ?`
-  ).bind(...params, limit).all();
-  return (res?.results || []).map(r => ({
-    key: r.key,
-    size: Number(r.size || 0),
-    uploaded: r.uploaded_at || null,
-    etag: r.etag || null,
-  }));
+  ).bind(...params, safeLimit + 1).all();
+  const raw = Array.isArray(res?.results) ? res.results : [];
+  const truncated = raw.length > safeLimit;
+  const sliced = truncated ? raw.slice(0, safeLimit) : raw;
+  return {
+    files: sliced.map(r => ({
+      key: r.key,
+      size: Number(r.size || 0),
+      uploaded: r.uploaded_at || null,
+      etag: r.etag || null,
+    })),
+    truncated,
+  };
 }
 
 // ─── 5. 文件收藏（星标）与备注 ────────────────────────────────────────────────────
@@ -697,6 +717,8 @@ export async function moveFileMeta(db, mappings) {
   const stmts = [];
   for (const { from, to } of mappings) {
     if (!from || !to || from === to) continue;
+    // 先清理目标路径可能存在的旧星标/备注，防止无星标文件覆盖有星标文件时错误继承旧元数据
+    stmts.push(db.prepare('DELETE FROM file_meta WHERE key = ?').bind(to));
     stmts.push(
       db.prepare(
         `INSERT OR REPLACE INTO file_meta (key, starred, note, updated_at)

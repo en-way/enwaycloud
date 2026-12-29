@@ -3,17 +3,17 @@
  * 单文件 D1 托管 HMAC v2 下载直链生成弹窗控制（支持有效期、下载次数限制与可选提取码）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_04';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_04';
-import { apiFetch, showToast } from '../api.js?v=20261229_04';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_05';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_05';
+import { apiFetch, showToast } from '../api.js?v=20261229_05';
 import {
   validateSameOriginShareUrl,
   copyShareText,
   formatShareTimeLocal,
   adjustShareActiveBadge,
   openShareManagerModal,
-} from './share-manager.js?v=20261229_04';
-import { getShareDefaults } from './settings.js?v=20261229_04';
+} from './share-manager.js?v=20261229_05';
+import { getShareDefaults } from './settings.js?v=20261229_05';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },

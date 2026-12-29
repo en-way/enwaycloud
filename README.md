@@ -80,9 +80,9 @@
 | `DB` | D1 绑定 | 是 | — | D1 数据库绑定（生产：`enwaycloud-db`；预览默认留空保持隔离）。承载会话撤销、全局限流、分享链接、对象索引、星标备注与操作审计日志 |
 | `DRIVE_PASSWORD` | Secret | 否* | 空（触发 `503`） | 访问密码。*若未设置且 `ALLOW_PUBLIC_ACCESS !== 'true'`，所有 `/api/*` 返回 `503 Fail-Closed`；轮换会同步失效所有会话与已签发分享链接 |
 | `SESSION_SECRET` | Secret | 推荐 | 仅用密码派生 | 独立高熵随机串，与 `DRIVE_PASSWORD` 共同域隔离派生登录会话与分享链接 HMAC-SHA256 密钥；轮换会全局失效现有会话与分享链接 |
-| `ALLOW_PUBLIC_ACCESS` | Var | 否 | 关闭 | 仅当 `DRIVE_PASSWORD` 为空且显式设为 `'true'` 时才允许公开免密访问（该模式下禁用 `POST /api/share`） |
+| `ALLOW_PUBLIC_ACCESS` | Var | 否 | 关闭 | 仅当 `DRIVE_PASSWORD` 为空且显式设为 `'true'` 时才允许公开免密访问（该模式下禁用全部 `/api/share` 管理接口并返回 `403`） |
 | `ALLOWED_ORIGIN` | Var | 否 | 仅同源 | 跨域白名单 Origin（仅支持单一精确 Origin，如 `https://drive.example.com`） |
-| `ENABLE_BEARER_AUTH` | Var | 否 | 关闭 | 设为 `'true'` 时按需允许 `Authorization: Bearer <DRIVE_PASSWORD>`（供脚本/CLI 使用） |
+| `ENABLE_BEARER_AUTH` | Var | 否 | 关闭 | 设为 `'true'` 时按需允许 `Authorization: Bearer <DRIVE_PASSWORD>`（供脚本/CLI 使用，同样受 D1 全局限流与审计保护） |
 | `DISABLE_AUTH_DELAY` | Var | 否 | 关闭 | 仅用于自动化测试环境，设为 `'true'` 时跳过登录失败渐进延时（**生产环境严禁开启**） |
 
 ---
@@ -121,7 +121,7 @@ node --test tests/*.test.mjs
 2. **创建并隔离预览 R2 桶**：在 **R2** 控制台创建 `enwaycloud-preview`，确保 Preview Deployment 与生产桶 `enwaycloud` 完全隔离。
 3. **初始化 D1 数据库并执行迁移**：绑定 `DB`（`enwaycloud-db`），依次执行 `migrations/0001_shares.sql`、`migrations/0002_d1_suite.sql` 与 `migrations/0003_active_sessions.sql`。
 4. **配置 Secret**：在 Pages 环境变量中设置 `DRIVE_PASSWORD` 与独立随机 `SESSION_SECRET`。
-5. **配置平台级防爆破与限流（建议叠加）**：应用层已升级为 D1 全网强一致限流（无 D1 时降级为单机房 `caches.default`）。仍建议在 **Cloudflare Dashboard → Security → WAF → Rate limiting rules** 为 `POST /api/auth` 与 `POST /s/*` 叠加边缘限流规则，拦截恶意流量在进入 Worker 之前。
+5. **配置平台级防爆破与限流（建议叠加）**：应用层已升级为 D1 原子前置强一致限流（D1 异常 Fail-Closed 返回 `503`；未绑定 D1 时降级为单机房 `caches.default`）。仍建议在 **Cloudflare Dashboard → Security → WAF → Rate limiting rules** 为 `POST /api/auth` 与 `POST /s/*` 叠加边缘限流规则，拦截恶意流量在进入 Worker 之前。
 6. **收紧 R2 未完成分块回收规则**：Cloudflare R2 存储桶**默认会在 7 天后自动过期未完成的 Multipart 上传**。建议在 **R2 → 存储桶 → Settings → Object lifecycle rules** 添加 `Abort incomplete multipart uploads` = **1 day**，更快释放被中断分块占用的 10 GB 免费额度。
 
 ---
@@ -135,17 +135,17 @@ node --test tests/*.test.mjs
 | 方法 | 说明 |
 | --- | --- |
 | `GET /api/auth` | 会话探针（校验 `v: 2` HMAC 签名、D1 全局 `session_version` 与 `jti` 撤销表，返回 `{ ok: true, publicMode }`） |
-| `POST /api/auth` | Body: `{ password: string }`，D1 全网强一致限流防爆破，校验通过下发含 `jti` 与 `ver` 的 `v: 2` `HttpOnly; SameSite=Strict; Path=/api` 会话 Cookie |
-| `POST /api/auth?action=revokeAll` | 需登录 Cookie；原子递增 D1 `session_version` 并清空 `revoked_sessions`，强制下线全部已登录设备（含当前会话） |
+| `POST /api/auth` | Body: `{ password: string }`，D1 原子前置限流防爆破（D1 异常 Fail-Closed `503`），校验通过下发含 `jti` 与 `ver` 的 `v: 2` `HttpOnly; SameSite=Strict; Path=/api` 会话 Cookie |
+| `POST /api/auth?action=revokeAll` | 需登录 Cookie；原子递增 D1 `session_version` 并清空 `revoked_sessions` 与 `active_sessions`，强制下线全部已登录设备（含当前会话） |
 | `DELETE /api/auth` | 将当前会话 `jti` 写入 D1 `revoked_sessions` 实现真正服务端登出，并清除本机 `r2_session` Cookie |
 
 ### 列表与搜索 `GET /api/files`
 
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
-| `all` | `1` | 优先从 D1 `objects` 索引返回全盘对象（0 R2 Class A，突破 1,000 上限）；首次空库自动从 R2 回填 |
-| `q` | string | 服务端跨目录关键词搜索（D1 `LIKE` 索引检索，返回匹配文件列表与总数） |
-| `prefix` | string | 目录前缀，如 `photos/2024/`（默认根目录） |
+| `all` | `1` | 优先从 D1 `objects` 索引返回全盘对象（0 R2 Class A，单次上限 5,000 对象并返回 `totalCount` / `truncated`）；首次空库（≤ 1,000 对象）自动从 R2 回填 |
+| `q` | string | 服务端跨目录关键词搜索（D1 `LIKE` 索引检索，单次最多返回 `200` 条，含 `files`、`totalCount`、`truncated` 与 `indexComplete`） |
+| `prefix` | string | 目录前缀，如 `photos/2024/`（默认根目录；D1 索引走区分大小写的 B-tree 主键范围查询，后代超 5,000 行自动回退 R2 `delimiter` 查询） |
 | `recursive` | `1` | 降级模式下按需递归展开目录文件（最多扫描 3 页 / 3,000 对象） |
 | `cursor` | string | 分页游标 |
 | `limit` | number | 单页条数，默认 `1000`，范围 `1–1000` |
@@ -164,7 +164,7 @@ node --test tests/*.test.mjs
 | `DELETE` | `?key=xxx&action=abortMultipart&uploadId=xxx` | 中止分块上传并释放已传分块 |
 | `DELETE` | `?key=xxx` | 删除单个文件或空文件夹（同步清理 D1 `objects`、`file_meta` 并撤销关联分享 `deleted`） |
 | `POST` | `?action=batchDelete` | Body: `{ keys: string[], expandFolders?: boolean }`，原子批量删除（最多 `1000` 项，同步清理 D1 索引/星标备注并撤销关联分享） |
-| `POST` | `?action=move` | Body: `{ items: [{ from, to, expandFolder? }], overwrite?: boolean }`，移动/重命名（同步迁移 D1 `objects` 与 `file_meta`，自动撤销旧路径分享 `moved`） |
+| `POST` | `?action=move` | Body: `{ items: [{ from, to, expandFolder? }], overwrite?: boolean }`，移动/重命名（写入最新 R2 ETag 至 D1 `objects`、迁移 `file_meta`、撤销旧路径分享 `moved` 及覆盖目标分享 `overwritten`） |
 
 ### 空间管理扩展 `/api/meta`
 
@@ -176,20 +176,20 @@ node --test tests/*.test.mjs
 | `PUT` | `/api/meta?action=star` | Body: `{ key, starred: boolean }`，切换文件星标收藏 |
 | `PUT` | `/api/meta?action=note` | Body: `{ key, note: string }`，设置或清除文件备注（≤ `500` 字符） |
 | `GET` | `/api/meta?action=indexStatus` | 查询 D1 `objects` 索引完整性、同步时间、对象数与总大小 |
-| `POST` | `/api/meta?action=syncR2` | Body: `{ cursor?, syncToken? }`，分页将 R2 全量对象同步至 D1（每批最多 5 页 / 5,000 对象），结束后按 `syncToken` 安全清理孤儿记录 |
+| `POST` | `/api/meta?action=syncR2` | Body: `{ cursor?, syncToken? }`，分页将 R2 全量对象同步至 D1（每批最多 5 页 / 5,000 对象；携带 `cursor` 时必须搭配合法 `syncToken`），结束后按 `syncToken` 安全清理孤儿记录 |
 | `GET` | `/api/meta?action=sessions` | 获取当前活跃设备/浏览器列表（最多 50 台；仅含掩码 IP、CF 地区与 5 分钟节流活跃时间） |
 | `DELETE` | `/api/meta?action=session&jti=<jti>` | 踢出指定设备（若踢出当前会话则同步清除 `r2_session` Cookie） |
-| `POST` | `/api/meta?action=revokeOthers` | 下线除当前设备外的全部活跃会话，当前浏览器保持登录 |
+| `POST` | `/api/meta?action=revokeOthers` | 原子递增 D1 `session_version` 彻底作废其他所有设备（含未入库旧会话），同时为当前浏览器无缝换发新版本 `r2_session` Cookie |
 
 ### 分享下载链接 `/api/share` 与 `/s/<token>`
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/share` | 需登录 Cookie；返回最近 `200` 条分享记录（含状态 `active`/`expired`/`exhausted`/`revoked`、`revokeReason`、`maxDownloads`、`hasPasscode`、下载次数）与全局统计 |
+| `GET` | `/api/share` | 需登录 Cookie；返回最近 `200` 条分享记录（含状态 `active`/`expired`/`exhausted`/`revoked`、`revokeReason`、`maxDownloads`、`hasPasscode`、下载次数）与全局统计；免密公开模式返回 `403` |
 | `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number, maxDownloads?: number \| null, passcode?: string }`（D1 索引完整时优先直读 `etag`/`size` 跳过 R2 `head` 往返；可选 `1`/`5`/`10` 次上限与 4–6 位提取码）；免密公开模式返回 `403` |
-| `DELETE` | `/api/share?id=<id>` | 需登录 Cookie；将指定记录标记为已撤销（`revoked_at` + `revoke_reason='manual'`），之后访问返回 `410` |
-| `DELETE` | `/api/share?action=cleanup` | 需登录 Cookie；一键清除所有已撤销、已过期或已达下载上限的历史记录，返回 `{ deletedCount }` |
-| `GET` / `HEAD` / `POST` | `/s/<token>` | 严格模式公开只读直链下载（拒绝 `v: 1` 与未入库记录并返回 `403`；撤销/过期/达上限/文件被覆盖返回 `410`、删除返回 `404`）。带提取码链接在 `GET` 返回无脚本毛玻璃输入页（`HEAD` 返回 `401`），提交 `POST` 验证通过（受 D1 全局限流保护）后直接流式下载；设定 `maxDownloads` 时采用同步原子 `download_count < max_downloads` 校验防并发超发 |
+| `DELETE` | `/api/share?id=<id>` | 需登录 Cookie；将指定记录标记为已撤销（`revoked_at` + `revoke_reason='manual'`），之后访问返回 `410`；免密公开模式返回 `403` |
+| `DELETE` | `/api/share?action=cleanup` | 需登录 Cookie；一键清除所有已撤销、已过期或已达下载上限的历史记录，返回 `{ deletedCount }`；免密公开模式返回 `403` |
+| `GET` / `HEAD` / `POST` | `/s/<token>` | 严格模式公开只读直链下载（拒绝 `v: 1` 与未入库记录并返回 `403`；撤销/过期/达上限/经本系统删除或覆盖均返回 `410`，仅绕过本系统在 R2 控制台直删对象时返回 `404`）。带提取码链接在 `GET` 返回无脚本毛玻璃输入页（`HEAD` 返回 `401`），提交同源 `application/x-www-form-urlencoded` `POST`（受 D1 原子限流保护）后直接流式下载；设定 `maxDownloads` 时返回 `Accept-Ranges: none` 禁用 Range 并同步原子校验 `download_count < max_downloads` 防并发/Range 绕过 |
 
 ---
 
@@ -205,7 +205,7 @@ A：R2 单次 `PUT` 上限 `5 GiB`（受 Cloudflare Free 域名请求体限制�
 A：通过网页多选或行内删除按钮会调用 `POST /api/file?action=batchDelete`，支持一次性原子递归删除非空文件夹（单次上限 `1,000` 对象）；直接调用 `DELETE /api/file?key=dir/` 仅允许删除空文件夹。
 
 **Q：为什么大桶（> 1,000 对象）在升级后也能秒开全盘检索？**  
-A：已启用 D1 `objects` 元数据索引：当索引标记为完整（`index_complete = '1'`）时，列表与 `?q=` 搜索直接读取 D1（0 次 R2 Class A 消耗）。若曾在 Cloudflare R2 控制台直接上传或删除文件，可在侧边栏底部点击「同步 R2」执行增量校准与孤儿清理。
+A：已启用 D1 `objects` 元数据索引：当索引标记为完整（`index_complete = '1'`）时，列表与 `?q=` 搜索直接读取 D1（0 次 R2 Class A 消耗）。若曾在 Cloudflare R2 控制台直接上传或删除文件，可在「设置 → 存储与索引」中点击「立即同步 R2」执行增量校准与孤儿清理。
 
 ---
 

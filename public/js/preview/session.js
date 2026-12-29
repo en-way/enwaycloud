@@ -3,9 +3,9 @@
  * 预览弹窗会话生命周期、并发取消控制与统一降级卡片渲染
  */
 
-import { escapeHtml, renderSvgIcon } from '../config.js?v=20261229_04';
-import { dom, isModalVisible } from '../state.js?v=20261229_04';
-import { downloadFile } from '../api.js?v=20261229_04';
+import { escapeHtml, renderSvgIcon } from '../config.js?v=20261229_05';
+import { dom, isModalVisible } from '../state.js?v=20261229_05';
+import { downloadFile } from '../api.js?v=20261229_05';
 
 export const previewSession = {
   id: 0,
@@ -46,6 +46,9 @@ export function hasHigherModalOpen() {
   return (
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.shareModal) ||
+    isModalVisible(dom.shareManagerModal) ||
+    isModalVisible(dom.settingsModal) ||
+    isModalVisible(dom.noteModal) ||
     isModalVisible(dom.renameModal) ||
     isModalVisible(dom.moveModal) ||
     isModalVisible(dom.mkdirModal)

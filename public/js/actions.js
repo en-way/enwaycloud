@@ -9,25 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_04';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_04';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_04';
+} from './config.js?v=20261229_05';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_05';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_05';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261229_04';
+} from './cache.js?v=20261229_05';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20261229_04';
+} from './ui.js?v=20261229_05';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261229_04';
+} from './actions/zip.js?v=20261229_05';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -36,17 +36,17 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261229_04';
+} from './actions/mobile.js?v=20261229_05';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261229_04';
+} from './actions/share.js?v=20261229_05';
 import {
   openShareManagerModal,
   closeShareManagerModal,
   refreshShareBadge,
   registerShareManagerHandlers,
-} from './actions/share-manager.js?v=20261229_04';
+} from './actions/share-manager.js?v=20261229_05';
 import {
   loadFileMetaMap,
   toggleFileStar,
@@ -55,12 +55,12 @@ import {
   moveFileMetaEntries,
   removeFileMetaEntries,
   registerWorkspaceHandlers,
-} from './actions/workspace.js?v=20261229_04';
+} from './actions/workspace.js?v=20261229_05';
 import {
   openSettingsModal,
   closeSettingsModal,
   registerSettingsHandlers,
-} from './actions/settings.js?v=20261229_04';
+} from './actions/settings.js?v=20261229_05';
 
 export {
   deduplicateSelectedKeys,
@@ -284,6 +284,7 @@ export async function deleteSelected(explicitKeys = null) {
   } catch (err) {
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     if (deletedKeysSoFar.length > 0) {
+      removeFileMetaEntries(deletedKeysSoFar);
       optimisticRemoveItems(deletedKeysSoFar);
     }
     showToast('批量删除异常：' + err.message, 'error');

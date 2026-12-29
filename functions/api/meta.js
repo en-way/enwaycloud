@@ -20,7 +20,10 @@ import {
   readTextWithLimit,
   logStructured,
   toBase64Url,
+  signSessionTokenWithDetails,
+  buildSessionCookie,
   buildClearSessionCookie,
+  DEFAULT_SESSION_TTL,
 } from './_utils.js';
 import {
   listAuditLogs,
@@ -37,8 +40,9 @@ import {
   getIndexSyncStartedAt,
   getCurrentSessionVersion,
   listActiveSessions,
+  upsertActiveSession,
   revokeSingleActiveSession,
-  revokeOtherActiveSessions,
+  bumpSessionVersionAtomic,
   SESSION_JTI_RE,
   MAX_FILE_NOTE_LENGTH,
 } from './_d1.js';
@@ -164,7 +168,11 @@ export async function onRequest(context) {
         return jsonResponse({ error: '无效的分页游标' }, 400);
       }
       const cursorIn = (typeof rawCursor === 'string' && rawCursor) ? rawCursor : undefined;
-      const syncToken = (typeof parsed.body.syncToken === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(parsed.body.syncToken))
+      const hasValidSyncToken = typeof parsed.body.syncToken === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(parsed.body.syncToken);
+      if (cursorIn && !hasValidSyncToken) {
+        return jsonResponse({ error: '分页同步缺少有效的 syncToken' }, 400);
+      }
+      const syncToken = hasValidSyncToken
         ? parsed.body.syncToken
         : toBase64Url(crypto.getRandomValues(new Uint8Array(12)));
 
@@ -255,7 +263,7 @@ export async function onRequest(context) {
       );
     }
 
-    // 9. 下线除当前设备外的全部活跃会话
+    // 9. 下线除当前设备外的全部活跃会话（原子递增 session_version + 为当前设备无缝换发新 Cookie）
     if (action === 'revokeOthers') {
       if (method !== 'POST') {
         return jsonResponse({ error: `不支持的请求方法: ${method}` }, 405, { Allow: 'POST' });
@@ -264,13 +272,24 @@ export async function onRequest(context) {
       if (!currentJti) {
         return jsonResponse({ error: '当前会话不支持保留，请使用下线全部设备' }, 400);
       }
-      const sessionVersion = context?.data?.session?.ver || await getCurrentSessionVersion(env.DB);
-      const revokedCount = await revokeOtherActiveSessions(env.DB, currentJti, sessionVersion);
+      const { sessionVersion: nextVer, revokedCount, currentCreatedAt } = await bumpSessionVersionAtomic(env.DB, currentJti);
+      const nextSession = await signSessionTokenWithDetails(env, DEFAULT_SESSION_TTL, nextVer);
+      await upsertActiveSession(env.DB, {
+        jti: nextSession.jti,
+        sessionVersion: nextSession.ver,
+        expiresAt: nextSession.exp,
+        request,
+        createdAt: currentCreatedAt,
+      });
       recordAuditLog(context, env, request, {
         action: 'auth.revoke_others',
-        detail: `下线其他设备 ${revokedCount} 台`,
+        detail: `下线其他设备 ${revokedCount} 台（会话版本升至 v${nextVer}）`,
       });
-      return jsonResponse({ success: true, revokedCount });
+      return jsonResponse(
+        { success: true, revokedCount, sessionVersion: nextVer },
+        200,
+        { 'Set-Cookie': buildSessionCookie(nextSession.token, request.url, DEFAULT_SESSION_TTL) }
+      );
     }
 
     return jsonResponse({ error: `未知的 action: ${action}` }, 400);

@@ -391,16 +391,24 @@ export async function onRequest(context) {
     const contentTypeHeader = (request.headers.get('Content-Type') || '').toLowerCase();
     if (
       contentTypeHeader &&
-      !contentTypeHeader.startsWith('application/x-www-form-urlencoded') &&
-      !contentTypeHeader.startsWith('multipart/form-data')
+      !contentTypeHeader.startsWith('application/x-www-form-urlencoded')
     ) {
       return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads, '不支持的请求格式，请使用页面表单提交。', 400);
     }
 
-    // POST 先原子递增限流计数（封死高并发突发绕过窗口），校验通过后再清零
+    // POST 先原子递增限流计数（封死高并发突发绕过窗口），D1 异常时 Fail-Closed 返回 503，校验通过后再清零
     const rateKey = await hashIpOrRateKey(`share:${id}`, getClientIp(request), env);
-    const attemptState = await incrementRateLimit(env.DB, rateKey, PASSCODE_WINDOW_SECONDS)
-      .catch(() => ({ count: 1, resetAt: Date.now() + PASSCODE_WINDOW_SECONDS * 1000 }));
+    let attemptState;
+    try {
+      attemptState = await incrementRateLimit(env.DB, rateKey, PASSCODE_WINDOW_SECONDS);
+    } catch (err) {
+      logStructured('warn', 'share.rate_limit_failed', {
+        requestId,
+        id,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return renderErrorPage(503, '服务暂不可用', '限流服务暂时不可用，请稍后重试。');
+    }
     const attemptCount = Number(attemptState.count || 1);
     if (attemptCount > MAX_PASSCODE_FAILURES) {
       const retryAfter = Math.max(1, Math.ceil((Number(attemptState.resetAt || Date.now()) - Date.now()) / 1000));
@@ -479,8 +487,9 @@ export async function onRequest(context) {
     return Number(res?.meta?.changes ?? 0) === 1;
   };
 
-  const rangeHeader = isPost ? null : request.headers.get('Range');
-  const ifRangeHeader = isPost ? null : request.headers.get('If-Range');
+  // 限次分享禁用 HTTP Range 断点续传（防止构造 Range: bytes=1- 绕过扣次无限读取），返回完整 200 流
+  const rangeHeader = (isPost || hasMaxLimit) ? null : request.headers.get('Range');
+  const ifRangeHeader = (isPost || hasMaxLimit) ? null : request.headers.get('If-Range');
   let precheckedSize = null;
 
   try {
@@ -499,7 +508,7 @@ export async function onRequest(context) {
         ...BASE_SECURITY_HEADERS,
         'Content-Type': contentType,
         'ETag': currentEtag,
-        'Accept-Ranges': 'bytes',
+        'Accept-Ranges': hasMaxLimit ? 'none' : 'bytes',
         'Content-Security-Policy': "default-src 'none'; sandbox",
         'Content-Disposition': buildContentDisposition(fileName),
       });
@@ -571,7 +580,7 @@ export async function onRequest(context) {
       ...BASE_SECURITY_HEADERS,
       'Content-Type': contentType,
       'ETag': currentEtag,
-      'Accept-Ranges': 'bytes',
+      'Accept-Ranges': hasMaxLimit ? 'none' : 'bytes',
       'Content-Security-Policy': "default-src 'none'; sandbox",
       'Content-Disposition': buildContentDisposition(fileName),
     });
@@ -597,17 +606,7 @@ export async function onRequest(context) {
         });
       }
       if (offset === 0) {
-        if (hasMaxLimit) {
-          const ok = await tryConsumeLimitedDownload();
-          if (!ok) {
-            if (obj.body && typeof obj.body.cancel === 'function') {
-              try { await obj.body.cancel(); } catch (_) {}
-            }
-            return renderErrorPage(410, '分享链接已达下载上限', '该临时链接已达到最大允许下载次数，无法继续访问。');
-          }
-        } else {
-          recordDownloadAsync();
-        }
+        recordDownloadAsync();
       }
       const end = offset + length - 1;
       headers.set('Content-Range', `bytes ${offset}-${end}/${totalSize}`);

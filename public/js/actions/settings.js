@@ -7,20 +7,22 @@ import {
   API,
   formatSize,
   escapeHtml,
-} from '../config.js?v=20261229_04';
+} from '../config.js?v=20261229_05';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20261229_04';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_04';
+  isModalVisible,
+} from '../state.js?v=20261229_05';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_05';
 import {
   loadAuditLogs,
+  cancelAuditRequests,
   handleClearAuditLogs,
   triggerSyncR2Index,
   triggerRevokeAllSessions,
-} from './workspace.js?v=20261229_04';
+} from './workspace.js?v=20261229_05';
 
 export const SHARE_DEFAULTS_STORAGE_KEY = 'enwaycloud_share_defaults_v1';
 const ALLOWED_SHARE_TTLS = new Set([3600, 86400, 604800, 2592000]);
@@ -209,8 +211,11 @@ async function handleKickSession(jti, isCurrent) {
       settingsHandlers.onCurrentSessionRevoked?.();
       return;
     }
+    auditLoadedOnce = false;
     showToast(`已下线「${label}」`, 'success');
-    loadActiveSessions();
+    if (isModalVisible(dom.settingsModal)) {
+      loadActiveSessions();
+    }
   } catch (err) {
     if (reqEpoch !== state.authEpoch) return;
     showToast(err?.message || '下线失败，请稍后重试', 'error');
@@ -236,9 +241,15 @@ export async function handleRevokeOtherSessions() {
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (data.sessionVersion && dom.settingsSessionVersion) {
+      dom.settingsSessionVersion.textContent = `v${data.sessionVersion}`;
+    }
+    auditLoadedOnce = false;
     const count = Number(data.revokedCount ?? 0);
-    showToast(count > 0 ? `已下线其他 ${count} 台设备` : '没有其他需要下线的设备', 'success');
-    loadActiveSessions();
+    showToast(count > 0 ? `已下线其他 ${count} 台设备` : '已刷新会话版本并作废其他旧会话', 'success');
+    if (isModalVisible(dom.settingsModal)) {
+      loadActiveSessions();
+    }
   } catch (err) {
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast(err?.message || '操作失败，请稍后重试', 'error');
@@ -293,16 +304,23 @@ function syncShareDefaultButtons() {
   });
 }
 
-export function switchSettingsTab(tabName) {
-  const valid = ['devices', 'audit', 'storage', 'security'];
-  const target = valid.includes(tabName) ? tabName : 'devices';
+const SETTINGS_TAB_ORDER = ['devices', 'audit', 'storage', 'security'];
+
+export function switchSettingsTab(tabName, { focusTab = false } = {}) {
+  const target = SETTINGS_TAB_ORDER.includes(tabName) ? tabName : 'devices';
   activeTab = target;
 
+  let activeBtn = null;
   dom.settingsTabs?.querySelectorAll('[data-settings-tab]').forEach(btn => {
     const isActive = btn.dataset.settingsTab === target;
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-selected', String(isActive));
+    btn.setAttribute('tabindex', isActive ? '0' : '-1');
+    if (isActive) activeBtn = btn;
   });
+  if (focusTab && activeBtn && typeof activeBtn.focus === 'function') {
+    activeBtn.focus();
+  }
 
   const panelMap = {
     devices: dom.settingsPanelDevices,
@@ -318,8 +336,9 @@ export function switchSettingsTab(tabName) {
     loadActiveSessions();
   } else if (target === 'audit') {
     if (!auditLoadedOnce) {
-      auditLoadedOnce = true;
-      loadAuditLogs();
+      loadAuditLogs().then(ok => {
+        if (ok) auditLoadedOnce = true;
+      });
     }
   } else if (target === 'storage') {
     loadIndexStatus();
@@ -339,6 +358,7 @@ export function openSettingsModal(initialTab = 'devices') {
 export function closeSettingsModal() {
   sessionsRequestSeq++;
   indexStatusRequestSeq++;
+  cancelAuditRequests();
   closeOverlayModal(dom.settingsModal);
 }
 
@@ -354,6 +374,22 @@ dom.settingsTabs?.addEventListener('click', e => {
   if (btn?.dataset.settingsTab) switchSettingsTab(btn.dataset.settingsTab);
 });
 
+dom.settingsTabs?.addEventListener('keydown', e => {
+  const btn = e.target.closest('[data-settings-tab]');
+  if (!btn) return;
+  const idx = SETTINGS_TAB_ORDER.indexOf(btn.dataset.settingsTab);
+  if (idx < 0) return;
+  let nextIdx = -1;
+  if (e.key === 'ArrowRight') nextIdx = (idx + 1) % SETTINGS_TAB_ORDER.length;
+  else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + SETTINGS_TAB_ORDER.length) % SETTINGS_TAB_ORDER.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = SETTINGS_TAB_ORDER.length - 1;
+  if (nextIdx >= 0) {
+    e.preventDefault();
+    switchSettingsTab(SETTINGS_TAB_ORDER[nextIdx], { focusTab: true });
+  }
+});
+
 dom.btnSessionsRefresh?.addEventListener('click', loadActiveSessions);
 dom.btnSessionsRevokeOthers?.addEventListener('click', handleRevokeOtherSessions);
 dom.btnSecurityRevokeOthers?.addEventListener('click', handleRevokeOtherSessions);
@@ -364,12 +400,17 @@ dom.sessionsList?.addEventListener('click', e => {
   handleKickSession(btn.dataset.sessionJti, btn.dataset.sessionCurrent === '1');
 });
 
-dom.btnAuditRefresh?.addEventListener('click', loadAuditLogs);
+dom.btnAuditRefresh?.addEventListener('click', () => {
+  loadAuditLogs().then(ok => {
+    if (ok) auditLoadedOnce = true;
+  });
+});
 dom.btnAuditClear?.addEventListener('click', handleClearAuditLogs);
 
 dom.btnSyncR2Index?.addEventListener('click', async () => {
   await triggerSyncR2Index();
-  if (activeTab === 'storage' && dom.settingsModal && !dom.settingsModal.hidden) {
+  auditLoadedOnce = false;
+  if (activeTab === 'storage' && isModalVisible(dom.settingsModal)) {
     loadIndexStatus();
   }
 });
@@ -408,9 +449,12 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.addEventListener('auth:logout', () => {
     sessionsRequestSeq++;
     indexStatusRequestSeq++;
+    cancelAuditRequests();
     sessionItems = [];
     auditLoadedOnce = false;
+    isRevokingOthers = false;
     kickingJtis.clear();
     if (dom.sessionsList) dom.sessionsList.innerHTML = '';
+    if (dom.settingsSessionVersion) dom.settingsSessionVersion.textContent = '—';
   });
 }
