@@ -16,16 +16,35 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261227_10';
-import { state, dom, $ } from './state.js?v=20261227_10';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20261227_10';
-import { optimisticAddFile } from './cache.js?v=20261227_10';
+} from './config.js?v=20261229_01';
+import { state, dom, $, isModalVisible } from './state.js?v=20261229_01';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_01';
+import { optimisticAddFile } from './cache.js?v=20261229_01';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_CHUNK_RETRIES = 2;
+const MAX_DROP_FILES = 2000;
 const RESUME_MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000; // 6 天（略小于 R2 默认 7 天未完成分块过期）
 const RESUME_MAX_ENTRIES = 30;
 const keyEncoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+const MIME_EXT_MAP = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/avif': 'avif',
+  'text/plain': 'txt',
+  'text/markdown': 'md',
+  'text/html': 'html',
+  'application/json': 'json',
+  'application/pdf': 'pdf',
+};
+
+const GENERIC_PASTE_NAME_RE = /^(image|clipboard|pasted[-_\s]?image|screenshot)(\.[a-z0-9]{1,8})?$/i;
 
 let queuePausedForAuth = false;
 let uploadAuthEpoch = 0;
@@ -33,6 +52,10 @@ let uploadAuthEpoch = 0;
 function byteLengthUtf8(str) {
   if (keyEncoder) return keyEncoder.encode(str).length;
   return unescape(encodeURIComponent(str)).length;
+}
+
+function getQueueItemKey(item) {
+  return (item.targetPrefix ?? state.currentPrefix) + (item.relativePath || item.name);
 }
 
 /**
@@ -57,6 +80,95 @@ export function validateUploadKey(prefix, fileName) {
     return { ok: false, error: `「${name}」路径超过 1024 字节上限` };
   }
   return { ok: true, key };
+}
+
+/**
+ * 校验并规范化文件夹/单文件上传的相对路径（保留子目录层级，拦截 .. / 控制字符 / 超 1024 字节）
+ * @param {string} targetPrefix
+ * @param {string} rawRelPath
+ * @returns {{ ok: true, relativePath: string, key: string, fileName: string } | { ok: false, error: string }}
+ */
+export function normalizeUploadRelativePath(targetPrefix, rawRelPath) {
+  const raw = String(rawRelPath ?? '');
+  if (!raw || !raw.trim()) {
+    return { ok: false, error: '文件路径不能为空' };
+  }
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return { ok: false, error: `路径「${raw}」包含非法控制字符` };
+  }
+  const unified = raw.replace(/\\/g, '/').trim();
+  if (!unified || unified.endsWith('/')) {
+    return { ok: false, error: `路径「${raw}」无效` };
+  }
+  const rawSegments = unified.split('/');
+  const parts = [];
+  for (const seg of rawSegments) {
+    if (!seg) continue;
+    if (seg === '.' || seg === '..') {
+      return { ok: false, error: `路径「${raw}」不允许包含 . 或 .. 跳转段` };
+    }
+    parts.push(seg);
+  }
+  if (parts.length === 0) {
+    return { ok: false, error: '文件路径不能为空' };
+  }
+  const relativePath = parts.join('/');
+  const key = `${targetPrefix || ''}${relativePath}`;
+  if (byteLengthUtf8(key) > MAX_KEY_BYTES) {
+    return { ok: false, error: `「${relativePath}」路径超过 1024 字节上限` };
+  }
+  return {
+    ok: true,
+    relativePath,
+    key,
+    fileName: parts[parts.length - 1],
+  };
+}
+
+/**
+ * 为粘贴上传的文件生成规范文件名（无名或通用截图名自动生成 paste-YYYYMMDD-HHMMSS[-N].ext）
+ * @param {{ name?: string, type?: string }} file
+ * @param {Date} [now]
+ * @param {Set<string>} [usedNames]
+ * @returns {string}
+ */
+export function buildPasteFileName(file, now = new Date(), usedNames = new Set()) {
+  const pad2 = n => String(n).padStart(2, '0');
+  const rawName = String(file?.name || '').trim();
+  const isSafeSimpleName = rawName && !rawName.includes('/') && !rawName.includes('\\') && !/[\x00-\x1f\x7f]/.test(rawName);
+  const isGeneric = !isSafeSimpleName || GENERIC_PASTE_NAME_RE.test(rawName);
+
+  const deduceUnique = (base, ext) => {
+    const suffix = ext ? `.${ext}` : '';
+    let candidate = `${base}${suffix}`;
+    let idx = 2;
+    while (usedNames.has(candidate)) {
+      candidate = `${base}-${idx}${suffix}`;
+      idx++;
+    }
+    usedNames.add(candidate);
+    return candidate;
+  };
+
+  if (!isGeneric) {
+    const dotIdx = rawName.lastIndexOf('.');
+    const hasExt = dotIdx > 0 && dotIdx < rawName.length - 1;
+    const base = hasExt ? rawName.slice(0, dotIdx) : rawName;
+    const ext = hasExt ? rawName.slice(dotIdx + 1) : '';
+    return deduceUnique(base, ext);
+  }
+
+  let ext = '';
+  if (isSafeSimpleName) {
+    const m = /\.([a-z0-9]{1,8})$/i.exec(rawName);
+    if (m) ext = m[1].toLowerCase();
+  }
+  if (!ext) {
+    const mime = String(file?.type || '').toLowerCase().split(';')[0].trim();
+    ext = MIME_EXT_MAP[mime] || 'bin';
+  }
+  const ts = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}-${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`;
+  return deduceUnique(`paste-${ts}`, ext);
 }
 
 /**
@@ -122,13 +234,128 @@ export function removeMultipartResumeEntry(fingerprint) {
   writeMultipartResumeMap(map);
 }
 
-dom.btnUpload?.addEventListener('click', () => dom.fileInput?.click());
+// ─── 上传下拉菜单（桌面端：上传文件 / 上传文件夹） ────────────────────────────
+export function isUploadMenuOpen() {
+  return Boolean(dom.uploadMenu && !dom.uploadMenu.hidden);
+}
+
+export function closeUploadMenu() {
+  if (!dom.uploadMenu) return;
+  dom.uploadMenu.hidden = true;
+  dom.btnUpload?.setAttribute('aria-expanded', 'false');
+}
+
+function openUploadMenu() {
+  if (!dom.uploadMenu) return;
+  dom.uploadMenu.hidden = false;
+  dom.btnUpload?.setAttribute('aria-expanded', 'true');
+}
+
+dom.btnUpload?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!dom.uploadMenu) {
+    dom.fileInput?.click();
+    return;
+  }
+  if (isUploadMenuOpen()) closeUploadMenu();
+  else openUploadMenu();
+});
+
+dom.btnUploadFiles?.addEventListener('click', () => {
+  closeUploadMenu();
+  dom.fileInput?.click();
+});
+
+dom.btnUploadFolder?.addEventListener('click', () => {
+  closeUploadMenu();
+  dom.folderInput?.click();
+});
+
+document.addEventListener?.('click', e => {
+  if (!isUploadMenuOpen()) return;
+  if (dom.uploadMenuWrap && !dom.uploadMenuWrap.contains(e.target)) {
+    closeUploadMenu();
+  }
+});
 
 dom.fileInput?.addEventListener('change', e => {
   const files = Array.from(e.target.files || []);
   if (files.length) enqueueFiles(files);
   dom.fileInput.value = '';
 });
+
+dom.folderInput?.addEventListener('change', e => {
+  const files = Array.from(e.target.files || []);
+  if (files.length) {
+    const entries = files.map(file => ({
+      file,
+      relativePath: file.webkitRelativePath || file.name,
+    }));
+    enqueueFiles(entries);
+  }
+  dom.folderInput.value = '';
+});
+
+// ─── 递归拖拽文件与目录（含 Chrome readEntries 100 项分页读取） ─────────────────
+function readDirectoryEntriesBatch(dirReader) {
+  return new Promise((resolve, reject) => {
+    dirReader.readEntries(resolve, reject);
+  });
+}
+
+function readEntryFile(fileEntry) {
+  return new Promise((resolve, reject) => {
+    fileEntry.file(resolve, reject);
+  });
+}
+
+async function traverseDropEntry(entry, prefix, results, limitState) {
+  if (!entry || limitState.truncated) return;
+  if (entry.isFile) {
+    if (results.length >= MAX_DROP_FILES) {
+      limitState.truncated = true;
+      return;
+    }
+    try {
+      const file = await readEntryFile(entry);
+      results.push({ file, relativePath: `${prefix}${entry.name}` });
+    } catch (_) {}
+    return;
+  }
+  if (entry.isDirectory) {
+    const reader = entry.createReader();
+    const nextPrefix = `${prefix}${entry.name}/`;
+    try {
+      while (!limitState.truncated) {
+        const batch = await readDirectoryEntriesBatch(reader);
+        if (!Array.isArray(batch) || batch.length === 0) break;
+        for (const child of batch) {
+          if (limitState.truncated) break;
+          await traverseDropEntry(child, nextPrefix, results, limitState);
+        }
+      }
+    } catch (_) {}
+  }
+}
+
+async function collectDroppedEntries(rootEntries, fallbackFiles) {
+  if (rootEntries.length > 0) {
+    const results = [];
+    const limitState = { truncated: false };
+    for (const entry of rootEntries) {
+      if (limitState.truncated) break;
+      await traverseDropEntry(entry, '', results, limitState);
+    }
+    if (limitState.truncated) {
+      showToast(`单次拖拽最多支持 ${MAX_DROP_FILES} 个文件，超出部分已自动忽略`, 'warning', 4500);
+    }
+    if (results.length > 0) return results;
+  }
+  return fallbackFiles.map(file => ({
+    file,
+    relativePath: file.webkitRelativePath || file.name,
+  }));
+}
 
 let dragCounter = 0;
 function resetDragOverlay() {
@@ -158,12 +385,75 @@ window.addEventListener?.('blur', resetDragOverlay);
 document.addEventListener?.('dragover', e => {
   if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
 });
-document.addEventListener?.('drop', e => {
+document.addEventListener?.('drop', async e => {
   e.preventDefault();
   resetDragOverlay();
   if (dom.loginModal?.hidden === false) return;
-  const files = Array.from(e.dataTransfer?.files || []);
-  if (files.length) enqueueFiles(files);
+  closeUploadMenu();
+  // 必须在首个 await 之前同步提取 items 的 webkitGetAsEntry 与 fallback files
+  const fallbackFiles = Array.from(e.dataTransfer?.files || []);
+  const rootEntries = [];
+  if (e.dataTransfer?.items) {
+    for (const item of Array.from(e.dataTransfer.items)) {
+      if (item.kind === 'file' && typeof item.webkitGetAsEntry === 'function') {
+        const entry = item.webkitGetAsEntry();
+        if (entry) rootEntries.push(entry);
+      }
+    }
+  }
+  if (rootEntries.length === 0 && fallbackFiles.length === 0) return;
+  const entries = await collectDroppedEntries(rootEntries, fallbackFiles);
+  if (entries.length) enqueueFiles(entries);
+});
+
+// ─── Ctrl+V / Cmd+V 全局剪贴板粘贴即传 ─────────────────────────────────────────
+function isAnyModalBlockingPaste() {
+  return (
+    dom.loginModal?.hidden === false ||
+    dom.app?.hidden === true ||
+    isModalVisible(dom.previewModal) ||
+    isModalVisible(dom.shareModal) ||
+    isModalVisible(dom.shareManagerModal) ||
+    isModalVisible(dom.confirmModal) ||
+    isModalVisible(dom.mkdirModal) ||
+    isModalVisible(dom.renameModal) ||
+    isModalVisible(dom.moveModal)
+  );
+}
+
+document.addEventListener?.('paste', e => {
+  if (isAnyModalBlockingPaste()) return;
+  const target = e.target;
+  const tag = target?.tagName?.toUpperCase() || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable)) {
+    return;
+  }
+
+  const cd = e.clipboardData;
+  if (!cd) return;
+  const rawFiles = [];
+  if (cd.items && cd.items.length > 0) {
+    for (const item of Array.from(cd.items)) {
+      if (item.kind === 'file' && typeof item.getAsFile === 'function') {
+        const f = item.getAsFile();
+        if (f) rawFiles.push(f);
+      }
+    }
+  }
+  if (rawFiles.length === 0 && cd.files && cd.files.length > 0) {
+    rawFiles.push(...Array.from(cd.files));
+  }
+  if (rawFiles.length === 0) return;
+
+  e.preventDefault();
+  const now = new Date();
+  const usedNames = new Set();
+  const entries = rawFiles.map(file => {
+    const fileName = buildPasteFileName(file, now, usedNames);
+    return { file, relativePath: fileName };
+  });
+  showToast(`已从剪贴板添加 ${entries.length} 个文件`, 'info', 2500);
+  enqueueFiles(entries);
 });
 
 function pauseActiveUploadsForAuth(reasonMessage) {
@@ -193,6 +483,7 @@ window.addEventListener?.('auth:pause', () => {
 window.addEventListener?.('auth:logout', () => {
   uploadAuthEpoch++;
   queuePausedForAuth = false;
+  closeUploadMenu();
   // 尽力清理已记录或活跃的 R2 Multipart 碎片，防止登出后孤儿分片残留
   const resumeMap = loadMultipartResumeMap();
   const seenAbortKeys = new Set();
@@ -212,7 +503,7 @@ window.addEventListener?.('auth:logout', () => {
     }
   }
   for (const item of state.uploadQueue) {
-    const itemKey = (item.targetPrefix ?? state.currentPrefix) + item.name;
+    const itemKey = getQueueItemKey(item);
     if (item.uploadId && item.status !== 'done' && item.status !== 'canceled') {
       tryAbort(itemKey, item.uploadId);
     }
@@ -294,20 +585,26 @@ function findExistingConflictKeys(targetPrefix, validEntries) {
   // 同时检查正在队列中待上传/上传中的同名目标
   for (const item of state.uploadQueue) {
     if (item.status === 'pending' || item.status === 'uploading' || item.status === 'paused') {
-      existingKeys.add((item.targetPrefix ?? '') + item.name);
+      existingKeys.add(getQueueItemKey(item));
     }
   }
   return validEntries.filter(e => existingKeys.has(e.key));
 }
 
-export async function enqueueFiles(files) {
+export async function enqueueFiles(inputList) {
   const targetPrefix = state.currentPrefix;
   const validEntries = [];
   const seenBatchKeys = new Set();
   const invalidErrors = [];
 
-  for (const file of files) {
-    const check = validateUploadKey(targetPrefix, file.name);
+  for (const rawItem of inputList) {
+    const isWrapped = rawItem && typeof rawItem === 'object' && 'file' in rawItem && rawItem.file;
+    const file = isWrapped ? rawItem.file : rawItem;
+    if (!file) continue;
+    const rawRelPath = isWrapped
+      ? (rawItem.relativePath || file.webkitRelativePath || file.name)
+      : (file.webkitRelativePath || file.name);
+    const check = normalizeUploadRelativePath(targetPrefix, rawRelPath);
     if (!check.ok) {
       invalidErrors.push(check.error);
       continue;
@@ -316,7 +613,12 @@ export async function enqueueFiles(files) {
       continue;
     }
     seenBatchKeys.add(check.key);
-    validEntries.push({ file, key: check.key });
+    validEntries.push({
+      file,
+      key: check.key,
+      relativePath: check.relativePath,
+      fileName: check.fileName,
+    });
   }
 
   if (invalidErrors.length > 0) {
@@ -334,11 +636,11 @@ export async function enqueueFiles(files) {
   const conflicts = findExistingConflictKeys(targetPrefix, validEntries);
   if (conflicts.length > 0) {
     const confirmEpoch = uploadAuthEpoch;
-    const names = conflicts.slice(0, 3).map(c => `「${c.file.name}」`).join('、');
+    const names = conflicts.slice(0, 3).map(c => `「${c.relativePath}」`).join('、');
     const suffix = conflicts.length > 3 ? ` 等 ${conflicts.length} 个文件` : '';
     const overwrite = await showConfirm(
       '确认覆盖同名文件？',
-      `当前目录已存在同名文件 ${names}${suffix}。点击「覆盖上传」将替换原有内容；点击「取消」则跳过这些同名文件。`,
+      `目标位置已存在同名文件 ${names}${suffix}。点击「覆盖上传」将替换原有内容；点击「取消」则跳过这些同名文件。`,
       { okText: '覆盖上传', variant: 'primary' }
     );
     if (confirmEpoch !== uploadAuthEpoch || dom.app?.hidden) {
@@ -358,7 +660,7 @@ export async function enqueueFiles(files) {
   // 若队列中已有同目标 key 的活跃任务，先取消旧任务防止并发覆盖踩踏
   const enqueueKeySet = new Set(toEnqueue.map(e => e.key));
   for (const existing of [...state.uploadQueue]) {
-    const existingKey = (existing.targetPrefix ?? state.currentPrefix) + existing.name;
+    const existingKey = getQueueItemKey(existing);
     if (
       enqueueKeySet.has(existingKey) &&
       (existing.status === 'pending' || existing.status === 'uploading' || existing.status === 'paused')
@@ -367,10 +669,11 @@ export async function enqueueFiles(files) {
     }
   }
 
-  const items = toEnqueue.map(({ file }) => ({
+  const items = toEnqueue.map(({ file, relativePath, fileName }) => ({
     id:             uid(),
     file,
-    name:           file.name,
+    name:           fileName,
+    relativePath,
     size:           file.size,
     targetPrefix,
     status:         'pending',
@@ -390,7 +693,7 @@ function hasOtherActiveItemWithFingerprint(excludeId, fingerprint) {
   return state.uploadQueue.some(other => {
     if (other.id === excludeId) return false;
     if (other.status !== 'pending' && other.status !== 'uploading' && other.status !== 'paused') return false;
-    const otherKey = (other.targetPrefix ?? state.currentPrefix) + other.name;
+    const otherKey = getQueueItemKey(other);
     return buildResumeFingerprint(otherKey, other.file) === fingerprint;
   });
 }
@@ -400,7 +703,7 @@ export function cancelUpload(id) {
   if (!item) return;
 
   if (item.status === 'pending' || item.status === 'paused') {
-    const targetKey = (item.targetPrefix ?? state.currentPrefix) + item.name;
+    const targetKey = getQueueItemKey(item);
     const fp = buildResumeFingerprint(targetKey, item.file);
     if (!hasOtherActiveItemWithFingerprint(item.id, fp)) {
       const saved = loadMultipartResumeMap()[fp];
@@ -415,7 +718,7 @@ export function cancelUpload(id) {
     item.explicitCancel = true;
     item.status = 'canceled';
     updateUploadItemUI(item);
-    showToast(`已取消 ${item.name} 的上传`, 'info');
+    showToast(`已取消 ${item.relativePath || item.name} 的上传`, 'info');
     processUploadQueue();
     return;
   }
@@ -427,7 +730,7 @@ export function cancelUpload(id) {
       try { item.abort(); } catch (_) {}
     }
     updateUploadItemUI(item);
-    showToast(`已取消 ${item.name} 的上传`, 'info');
+    showToast(`已取消 ${item.relativePath || item.name} 的上传`, 'info');
     processUploadQueue();
   }
 }
@@ -492,13 +795,14 @@ function renderUploadPanel() {
     const div = document.createElement('div');
     div.className = 'upload-item';
     div.id = `upload-item-${item.id}`;
+    const displayName = item.relativePath || item.name;
 
     div.innerHTML = `
       <div style="flex-shrink:0;width:28px;height:28px;display:flex;align-items:center;justify-content:center">
         ${renderSvgIcon(getFileType(item.name), 22)}
       </div>
       <div class="upload-item-info">
-        <div class="upload-item-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div>
+        <div class="upload-item-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</div>
         <div class="upload-item-meta">${formatSize(item.size)}</div>
         ${item.status === 'uploading' ? `
           <div class="upload-progress-bar">
@@ -570,8 +874,7 @@ async function processUploadQueue() {
 
 async function uploadFile(item) {
   if (item.status === 'canceled' || item.status === 'paused') return;
-  const targetPrefix = item.targetPrefix ?? state.currentPrefix;
-  const key = targetPrefix + item.name;
+  const key = getQueueItemKey(item);
   try {
     const result = item.size >= MULTIPART_THRESHOLD
       ? await uploadMultipart(item, key)

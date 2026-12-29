@@ -1,11 +1,12 @@
-# ☁️ enwaycloud — 基于 Cloudflare Pages + R2 的轻量级网页云盘
+# ☁️ enwaycloud — 基于 Cloudflare Pages + R2 + D1 的轻量级网页云盘
 
-一个运行在 Cloudflare 免费套餐上的个人网页云盘：无需独立服务器与数据库，前端采用零构建原生 ES Modules，并将文档与图片解码库全部自托管在 `public/vendor/` 下，配合全盘虚拟树、规范化 Edge Cache 与分片直传机制尽量压低 R2 操作额度消耗。
+一个运行在 Cloudflare 免费套餐上的个人网页云盘：无需独立服务器，前端采用零构建原生 ES Modules，并将文档与图片解码库全部自托管在 `public/vendor/` 下，配合全盘虚拟树、规范化 Edge Cache 与分片直传机制尽量压低 R2 操作额度消耗，并通过单个免费 Cloudflare D1 数据库（`enwaycloud-db`）托管可撤销、可统计的分享下载链接。
 
 ## ✨ 功能特性
 
 - 📂 **目录浏览与虚拟树** — 面包屑导航、侧边栏目录树、零额外 Class A 消耗的文件夹递归统计（≤ 1,000 对象全盘模式）
-- 📤 **拖拽与大文件分片上传** — 多文件并发队列（`MAX_CONCURRENT_FILES = 3`）；文件 ≥ `20 MB` 自动启用 R2 Multipart 上传（`10 MB` 分块，桌面端 5 路并发 / 移动端与低内存设备 3 路并发），支持中途取消与自动 `abortMultipart`
+- 📤 **文件夹上传、剪贴板粘贴与分片直传** — 工具栏「上传」下拉菜单与移动端 FAB 均支持选择文件夹（`webkitdirectory`）并完整保留相对路径；支持**递归拖拽整个目录**（自动循环读取 Chrome `readEntries` 每批 100 项）与 **`Ctrl+V` / `Cmd+V` 剪贴板粘贴即传**（无名截图自动按时间戳命名）；多文件并发队列（`MAX_CONCURRENT_FILES = 3`），文件 ≥ `20 MB` 自动启用 R2 Multipart 上传（`10 MB` 分块），支持中途取消与自动 `abortMultipart`
+- 🔗 **D1 分享链接管理（严格模式 + 原子统计）** — 签发带随机 `jti` 的 `v: 2` HMAC-SHA256 限时下载直链并写入 D1 `share_links`；侧边栏与分享弹窗内一键进入「分享管理」查看有效/过期/撤销状态、下载次数与最近下载时间，支持单条立即撤销（`410`）与一键清理失效记录
 - 👁️ **多格式在线预览** — 图片相册（缩放/拖拽/旋转 + `heic-to` 本地解码与预取）、视频/音频 Range 流式播放、文本/代码阅读器（≤ `2 MB`）、PDF 按需流式预览（≤ `3 MB` 直取缓存，> `3 MB` 按 `512 KB` Range 切片，带高 DPR 像素上限）、Word（`.docx` 离线 Shadow DOM 净化与 XML 防炸弹校验）、Excel（`.xlsx`/`.xls` 工作表切换与检索）、ZIP 目录浏览与流式限额单文件提取（非 `.zip` 归档直接提示下载）
 - 📦 **批量操作与文件夹打包** — 勾选多选支持移动、重命名（防覆盖与交叉互换校验）、递归原子删除（单次最多 1,000 项，支持非空文件夹）、以及浏览器端 `JSZip` STORE 模式打包下载（> `100 MB` 或 > `200` 文件弹窗确认，硬上限 `300 MB`）
 - 🔐 **纵深安全防护** — Fail-Closed 默认拒绝（未设密码且未显式开启公开访问返回 `503`）、`HttpOnly + SameSite=Strict + Secure` 的 HMAC-SHA256 会话 Cookie（已彻底废除 `?auth=` 明文查询参数）、SHA-256 常量时间比对、同源 CSRF 校验、严格路径校验、危险 MIME 强制 `attachment` + `sandbox` CSP、API 统一附加 HSTS / `nosniff` / `X-Frame-Options: DENY` / `X-Request-Id`
@@ -31,7 +32,7 @@
 │   │   ├── upload.js              # 上传队列、普通上传与 10 MB 并发分块上传（含断点续传）
 │   │   ├── vendor-loader.js       # 自托管第三方库按需动态加载器
 │   │   ├── actions.js             # 新建目录、批量删除、移动/重命名与移动弹窗
-│   │   ├── actions/               # mobile.js / share.js / zip.js
+│   │   ├── actions/               # mobile.js / share.js / share-manager.js / zip.js
 │   │   ├── preview.js             # 预览弹窗主协调器
 │   │   └── preview/               # docs.js / image.js / pdf.js / security.js / session.js
 │   └── vendor/                    # 自托管第三方前端库（配 1 年 immutable 缓存，统一带 ?v=）
@@ -42,20 +43,22 @@
 │       └── pdfjs/                 # PDF.js v3.11.174 (pdf.min.js + pdf.worker.min.js)
 ├── functions/
 │   ├── s/
-│   │   └── [token].js             # 公开只读单文件直链下载端点（独立严格安全头）
+│   │   └── [token].js             # 公开只读单文件直链下载端点（严格 D1 校验 + 原子下载统计）
 │   └── api/
 │       ├── _middleware.js         # 全局鉴权、Fail-Closed、CSRF、CORS、安全响应头与 X-Request-Id
-│       ├── _utils.js              # 严格 Key 校验、域隔离 HMAC 会话/分享签名、Cookie、ETag 与结构化日志
+│       ├── _utils.js              # 严格 Key 校验、域隔离 HMAC v2 会话/分享签名、Cookie、ETag 与结构化日志
 │       ├── auth.js                # GET/POST/DELETE /api/auth（零 R2 开销，IPv6 /64 限流）
 │       ├── files.js               # GET /api/files（全盘虚拟树/递归/单目录 + Edge Cache）
 │       ├── file.js                # /api/file CRUD、Range 缓存与主路由分发
-│       ├── share.js               # POST /api/share 单文件 HMAC 分享链接签发（受鉴权保护）
+│       ├── share.js               # GET/POST/DELETE /api/share（D1 分享链接签发、列表、撤销与清理）
 │       └── _file/                 # batch.js / common.js / mime.js / multipart.js
+├── migrations/
+│   └── 0001_shares.sql            # Cloudflare D1 share_links 表结构与索引
 ├── tests/
 │   ├── backend-api.test.mjs       # 零依赖 node:test 后端单元/安全测试
-│   ├── frontend-logic.test.mjs    # 零依赖 node:test 前端配置与缓存测试
-│   └── share-links.test.mjs       # 零依赖 node:test 分享链接签发、验签与下载端点测试
-├── wrangler.toml                  # Pages + R2 绑定配置（预览桶已隔离为 enwaycloud-preview）
+│   ├── frontend-logic.test.mjs    # 零依赖 node:test 前端配置、上传与缓存测试
+│   └── share-links.test.mjs       # 零依赖 node:test D1 严格模式分享链接与下载统计测试
+├── wrangler.toml                  # Pages + R2 + D1 绑定配置（预览桶已隔离为 enwaycloud-preview）
 └── README.md
 ```
 
@@ -157,8 +160,11 @@ node --test tests/*.test.mjs
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。绑定当前文件 ETag，返回单一免数据库 HMAC-SHA256 下载直链 `shareUrl`；免密公开模式（`ALLOW_PUBLIC_ACCESS='true'` 且无密码）返回 `403` |
-| `GET` / `HEAD` | `/s/<token>` | 公开只读直链下载（浏览器打开直接下载，支持 `Range` `206` 与严格 RFC 9110 `If-Range`）；统一强制 `attachment` + 沙箱 CSP + `X-Robots-Tag: noindex, nofollow`；过期或原文件被覆盖返回 `410`、删除返回 `404`（无脚本中文错误提示页） |
+| `GET` | `/api/share` | 需登录 Cookie；返回最近 `200` 条分享记录（含状态 `active`/`expired`/`revoked`、下载次数、最近下载时间）与全局 `activeCount` / `expiredCount` / `revokedCount` / `totalCount` |
+| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。签发带随机 `jti` 的 `v: 2` HMAC-SHA256 令牌并写入 D1 `share_links`，绑定当前文件 ETag；免密公开模式返回 `403` |
+| `DELETE` | `/api/share?id=<id>` | 需登录 Cookie；将指定记录标记为已撤销（`revoked_at`），不影响原文件，之后访问返回 `410` |
+| `DELETE` | `/api/share?action=cleanup` | 需登录 Cookie；一键清除所有已撤销或已过期的历史记录，返回 `{ deletedCount }` |
+| `GET` / `HEAD` | `/s/<token>` | 严格模式公开只读直链下载（拒绝旧版无状态 `v: 1` 令牌与未入库记录并返回 `403`；已撤销/过期/文件被覆盖返回 `410`、删除返回 `404`）。`GET` 完整下载或 `Range` 起始字节为 `0` 时在 `waitUntil` 内原子递增 `download_count` 并更新 `last_downloaded_at`（`HEAD` 与后续分片不计次，统计写入失败不阻断下载） |
 
 ---
 

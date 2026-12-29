@@ -1,11 +1,19 @@
 /**
  * public/js/actions/share.js
- * 单文件免数据库 HMAC 下载直链生成弹窗控制（单一链接、打开即下载、多档有效期与一键复制）
+ * 单文件 D1 托管 HMAC v2 下载直链生成弹窗控制（单一链接、打开即下载、多档有效期、一键复制与跳转管理）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261227_10';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261227_10';
-import { apiFetch, showToast } from '../api.js?v=20261227_10';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_01';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_01';
+import { apiFetch, showToast } from '../api.js?v=20261229_01';
+import {
+  validateSameOriginShareUrl,
+  copyShareText,
+  formatShareTimeLocal,
+  refreshShareBadge,
+  adjustShareActiveBadge,
+  openShareManagerModal,
+} from './share-manager.js?v=20261229_01';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
@@ -20,76 +28,6 @@ let activeShareFile = null;
 let selectedTtl = DEFAULT_SHARE_TTL;
 let shareRequestSeq = 0;
 let activeShareAbortController = null;
-
-function validateSameOriginShareUrl(rawUrl) {
-  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
-  try {
-    const parsed = new URL(rawUrl, location.origin);
-    if (parsed.origin !== location.origin || !parsed.pathname.startsWith('/s/')) return '';
-    return parsed.toString();
-  } catch (_) {
-    return '';
-  }
-}
-
-async function copyText(text, okMessage = '已复制到剪贴板') {
-  if (!text) return;
-  let copied = false;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      copied = true;
-    }
-  } catch (_) {}
-
-  if (!copied) {
-    let ta = null;
-    try {
-      ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none;';
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      if (typeof ta.setSelectionRange === 'function') {
-        ta.setSelectionRange(0, text.length);
-      }
-      copied = Boolean(document.execCommand('copy'));
-    } catch (_) {
-    } finally {
-      if (ta && ta.parentNode) ta.parentNode.removeChild(ta);
-    }
-  }
-
-  if (copied) {
-    showToast(okMessage, 'success', 2000);
-  } else {
-    if (dom.shareUrlInput && dom.shareUrlInput.value) {
-      try {
-        dom.shareUrlInput.focus();
-        dom.shareUrlInput.select();
-        if (typeof dom.shareUrlInput.setSelectionRange === 'function') {
-          dom.shareUrlInput.setSelectionRange(0, dom.shareUrlInput.value.length);
-        }
-      } catch (_) {}
-    }
-    showToast('复制失败，请手动选中复制', 'warning');
-  }
-}
-
-function formatExpiryLocal(isoStr) {
-  if (!isoStr) return '';
-  const d = new Date(isoStr);
-  if (Number.isNaN(d.getTime())) return isoStr;
-  return d.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
 
 function syncTtlButtons() {
   dom.shareTtlGroup?.querySelectorAll('[data-share-ttl]').forEach(btn => {
@@ -175,9 +113,11 @@ async function generateShareLink(file, ttlSeconds) {
       dom.shareOpenLink.hidden = false;
     }
     if (dom.shareExpiryText) {
-      dom.shareExpiryText.textContent = `有效期至 ${formatExpiryLocal(data.expiresAt)}`;
+      dom.shareExpiryText.textContent = `有效期至 ${formatShareTimeLocal(data.expiresAt)}`;
       dom.shareExpiryText.hidden = false;
     }
+    adjustShareActiveBadge(1);
+    refreshShareBadge();
   } catch (err) {
     if (seq !== shareRequestSeq || err?.name === 'AbortError') return;
     clearShareOutputFields('暂未生成');
@@ -245,7 +185,12 @@ dom.shareTtlGroup?.addEventListener('click', e => {
 });
 
 dom.btnCopyShareUrl?.addEventListener('click', () => {
-  copyText(dom.shareUrlInput?.value || '', '已复制下载链接');
+  copyShareText(dom.shareUrlInput?.value || '', '已复制下载链接', dom.shareUrlInput);
+});
+
+dom.btnOpenShareManagerFromModal?.addEventListener('click', () => {
+  closeShareModal();
+  openShareManagerModal();
 });
 
 dom.btnShareClose?.addEventListener('click', closeShareModal);

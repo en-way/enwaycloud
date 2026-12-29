@@ -341,14 +341,16 @@ export function isExactEtagMatch(expectedEtag, currentEtag) {
   return Boolean(normExpected && normCurrent && normExpected === normCurrent);
 }
 
+export const SHARE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+
 /**
- * 签发带过期时间与 ETag 绑定的单文件分享令牌（与登录会话域隔离）
- * @param {{ key: string, etag: string }} target
+ * 签发带过期时间、随机 jti 与 ETag 绑定的单文件 v2 分享令牌（与登录会话域隔离）
+ * @param {{ key: string, etag: string, jti?: string }} target
  * @param {object} env
  * @param {number} ttlSeconds
- * @returns {Promise<{ token: string, exp: number }>}
+ * @returns {Promise<{ token: string, exp: number, id: string }>}
  */
-export async function signShareToken({ key, etag }, env, ttlSeconds = SHARE_DEFAULT_TTL_SECONDS) {
+export async function signShareToken({ key, etag, jti }, env, ttlSeconds = SHARE_DEFAULT_TTL_SECONDS) {
   const numTtl = (ttlSeconds === undefined || ttlSeconds === null)
     ? SHARE_DEFAULT_TTL_SECONDS
     : Number(ttlSeconds);
@@ -360,9 +362,18 @@ export async function signShareToken({ key, etag }, env, ttlSeconds = SHARE_DEFA
     err.status = 400;
     throw err;
   }
+  const id = jti !== undefined && jti !== null
+    ? String(jti)
+    : toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+  if (!SHARE_ID_RE.test(id)) {
+    const err = new Error('无效的分享链接标识 (jti)');
+    err.status = 400;
+    throw err;
+  }
   const payload = JSON.stringify({
-    v: 1,
+    v: 2,
     p: 'share',
+    j: id,
     k: key,
     e: normalizedEtag,
     exp,
@@ -377,14 +388,14 @@ export async function signShareToken({ key, etag }, env, ttlSeconds = SHARE_DEFA
     err.status = 400;
     throw err;
   }
-  return { token, exp };
+  return { token, exp, id };
 }
 
 /**
- * 校验单文件分享令牌（验签、规范 Base64URL、域用途校验、过期校验与路径安全二次校验）
+ * 严格校验单文件 v2 分享令牌（拒绝旧版无状态 v1；验签、规范 Base64URL、jti、过期与路径安全校验）
  * @param {string} token
  * @param {object} env
- * @returns {Promise<{ ok: true, payload: { key: string, etag: string, exp: number } } | { ok: false, reason: 'invalid' | 'expired' | 'config' }>}
+ * @returns {Promise<{ ok: true, payload: { id: string, key: string, etag: string, exp: number } } | { ok: false, reason: 'invalid' | 'expired' | 'config' }>}
  */
 export async function verifyShareToken(token, env) {
   if (!token || typeof token !== 'string' || token.length > SHARE_MAX_TOKEN_LENGTH) {
@@ -430,8 +441,10 @@ export async function verifyShareToken(token, env) {
     const payload = JSON.parse(decoder.decode(payloadBytes));
     if (
       !payload
-      || payload.v !== 1
+      || payload.v !== 2
       || payload.p !== 'share'
+      || typeof payload.j !== 'string'
+      || !SHARE_ID_RE.test(payload.j)
       || typeof payload.k !== 'string'
       || typeof payload.e !== 'string'
       || !payload.e
@@ -455,6 +468,7 @@ export async function verifyShareToken(token, env) {
     return {
       ok: true,
       payload: {
+        id: payload.j,
         key: keyCheck.key,
         etag: payload.e,
         exp: payload.exp,

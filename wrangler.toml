@@ -13,6 +13,11 @@ preview_bucket_name = "enwaycloud-preview"
 binding = "R2_BUCKET"
 bucket_name = "enwaycloud-preview"
 
+[[d1_databases]]
+binding = "DB"
+database_name = "enwaycloud-db"
+database_id = "05987c11-3373-4d41-9b39-0587431f37f4"
+
 [vars]
 # 注意：DRIVE_PASSWORD 建议在 Cloudflare 控制台的 Environment Variables 中配置（加密存储）
 # 本地开发临时使用可在此处写入，生产环境请勿提交到代码仓库
