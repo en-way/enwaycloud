@@ -142,7 +142,7 @@ node --test tests/*.test.mjs
 
 | 方法 | 路由 / 参数 | 说明 |
 | --- | --- | --- |
-| `GET` | `?key=xxx[&download=1][&v=etag]` | 预览/下载文件，支持 `If-None-Match` 304 与 `Range` 206（< `15 MB` 写入 Edge Cache，含 `Range` 边缘切片命中） |
+| `GET` | `?key=xxx[&download=1][&v=etag]` | 预览/下载文件，支持 `If-None-Match` 304、`If-Match` 强校验 `412`、`Range` 206 与 `If-Range` 降级 `200`（< `15 MB` 写入 Edge Cache，含 `Range` 边缘切片命中与条件头优先校验） |
 | `PUT` | `?key=xxx` | 普通上传（≤ `100 MB`，前端默认 ≤ `20 MB` 使用此接口） |
 | `PUT` | `?key=xxx&action=mkdir` | 新建文件夹（0 字节占位对象） |
 | `POST` | `?key=xxx&action=createMultipart` | 创建 Multipart 上传任务，返回 `{ key, uploadId }` |
@@ -151,7 +151,7 @@ node --test tests/*.test.mjs
 | `DELETE` | `?key=xxx&action=abortMultipart&uploadId=xxx` | 中止分块上传并释放已传分块 |
 | `DELETE` | `?key=xxx` | 删除单个文件或空文件夹 |
 | `POST` | `?action=batchDelete` | Body: `{ keys: string[], expandFolders?: boolean }`，原子批量删除（最多 `1000` 项，超限返回 `400`/`413`） |
-| `POST` | `?action=move` | Body: `{ items: [{ from, to, expandFolder? }], overwrite?: boolean }`，移动/重命名（最多 `500` 项；默认 `onlyIf` 防并发覆盖，拒绝交叉互换覆盖） |
+| `POST` | `?action=move` | Body: `{ items: [{ from, to, expandFolder? }], overwrite?: boolean }`，移动/重命名（最多 `500` 项；默认 `onlyIf` 防并发覆盖，拒绝交叉互换覆盖；`expandFolder: true` 单次最多 `1` 页 / `6` 项，超限返回 `400`） |
 
 ### 分享下载链接 `/api/share` 与 `/s/<token>`
 
@@ -174,7 +174,7 @@ A：R2 单次 `PUT` 上限 `5 GiB`（受 Cloudflare Free 域名请求体限制�
 A：通过网页多选或行内删除按钮会调用 `POST /api/file?action=batchDelete`，支持一次性原子递归删除非空文件夹（单次上限 `1,000` 对象）；直接调用 `DELETE /api/file?key=dir/` 仅允许删除空文件夹。
 
 **Q：为什么大桶（> 1,000 对象）部分全盘功能会灰掉？**  
-A：为严控 R2 免费 Class A 额度，`?all=1` 单次最多扫描 1,000 个对象；超出时自动切换为按目录懒加载降级模式，删移文件夹时由后端按 `cursor` 分页展开（最多 5 页，超出提示分批操作）。
+A：为严控 R2 免费 Class A 额度，`?all=1` 单次最多扫描 1,000 个对象；超出时自动切换为按目录懒加载降级模式。批量删除文件夹时后端会去重嵌套前缀并限制最多 `16` 次 `list()`（单目录最多 `2` 页、总数 `1,000` 项，超限返回 `413`）；移动/重命名文件夹由前端通过 `?recursive=1` 展开（最多 `5` 轮 × `3` 页）后按每批 `6` 项分片提交，直接调用后端 `expandFolder: true` 最多展开 `1` 页 / `6` 个对象（超限返回 `400`）。
 
 ---
 
