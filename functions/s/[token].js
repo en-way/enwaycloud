@@ -15,13 +15,14 @@ import {
   isIfRangeSatisfied,
   formatQuotedEtag,
   readTextWithLimit,
+  normalizeIpForRateLimit,
   logStructured,
 } from '../api/_utils.js';
 import {
   hashIpOrRateKey,
-  readRateLimit,
   incrementRateLimit,
   clearRateLimit,
+  SHARE_PASSCODE_RE,
 } from '../api/_d1.js';
 import { inferContentType } from '../api/_file/mime.js';
 
@@ -30,6 +31,8 @@ const BASE_SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Cross-Origin-Opener-Policy': 'same-origin',
   'X-Robots-Tag': 'noindex, nofollow',
   'Cache-Control': 'private, no-store',
 };
@@ -270,9 +273,9 @@ function getRequestId(request) {
 
 function getClientIp(request) {
   const cfIp = (request.headers.get('CF-Connecting-IP') || '').trim();
-  if (cfIp) return cfIp;
+  if (cfIp) return normalizeIpForRateLimit(cfIp);
   const xff = (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim();
-  return xff || 'unknown';
+  return xff ? normalizeIpForRateLimit(xff) : 'unknown';
 }
 
 export async function onRequest(context) {
@@ -287,6 +290,22 @@ export async function onRequest(context) {
       status: 405,
       headers: { ...BASE_SECURITY_HEADERS, Allow: 'GET, HEAD, POST' },
     });
+  }
+
+  // 同源 CSRF 防护：阻止第三方站点通过隐藏表单跨站 POST 消耗提取码限流次数或触发下载
+  if (isPost) {
+    const reqOrigin = new URL(request.url).origin;
+    const originHeader = request.headers.get('Origin');
+    if (originHeader) {
+      if (originHeader !== reqOrigin) {
+        return renderErrorPage(403, '请求被拒绝', '不允许跨站提交验证请求，请直接打开分享链接后重试。');
+      }
+    } else {
+      const secFetchSite = request.headers.get('Sec-Fetch-Site');
+      if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+        return renderErrorPage(403, '请求被拒绝', '不允许跨站提交验证请求，请直接打开分享链接后重试。');
+      }
+    }
   }
 
   if (!env.R2_BUCKET) {
@@ -357,7 +376,7 @@ export async function onRequest(context) {
     ? Math.max(0, Number(shareRow.max_downloads) - Number(shareRow.download_count ?? 0))
     : null;
 
-  // 提取码保护校验（GET 展示无脚本密码页，HEAD 返回 401，POST 校验提取码）
+  // 提取码保护校验（GET 展示无脚本密码页，HEAD 返回 401，POST 原子前置限流校验提取码）
   if (hasPasscode) {
     if (isHead) {
       return new Response(null, { status: 401, headers: BASE_SECURITY_HEADERS });
@@ -365,11 +384,26 @@ export async function onRequest(context) {
     if (method === 'GET') {
       return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads);
     }
-    // POST 校验提取码（复用 D1 全局防爆破限流）
+    const contentLength = Number(request.headers.get('Content-Length'));
+    if (Number.isFinite(contentLength) && contentLength > MAX_FORM_BODY_BYTES) {
+      return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads, '请求体过大，请刷新后重试。', 413);
+    }
+    const contentTypeHeader = (request.headers.get('Content-Type') || '').toLowerCase();
+    if (
+      contentTypeHeader &&
+      !contentTypeHeader.startsWith('application/x-www-form-urlencoded') &&
+      !contentTypeHeader.startsWith('multipart/form-data')
+    ) {
+      return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads, '不支持的请求格式，请使用页面表单提交。', 400);
+    }
+
+    // POST 先原子递增限流计数（封死高并发突发绕过窗口），校验通过后再清零
     const rateKey = await hashIpOrRateKey(`share:${id}`, getClientIp(request), env);
-    const failState = await readRateLimit(env.DB, rateKey).catch(() => ({ count: 0, resetAt: 0 }));
-    if (failState.count >= MAX_PASSCODE_FAILURES && failState.resetAt > Date.now()) {
-      const retryAfter = Math.max(1, Math.ceil((failState.resetAt - Date.now()) / 1000));
+    const attemptState = await incrementRateLimit(env.DB, rateKey, PASSCODE_WINDOW_SECONDS)
+      .catch(() => ({ count: 1, resetAt: Date.now() + PASSCODE_WINDOW_SECONDS * 1000 }));
+    const attemptCount = Number(attemptState.count || 1);
+    if (attemptCount > MAX_PASSCODE_FAILURES) {
+      const retryAfter = Math.max(1, Math.ceil((Number(attemptState.resetAt || Date.now()) - Date.now()) / 1000));
       const res = renderPasscodePage(
         rawToken,
         fileName,
@@ -388,13 +422,22 @@ export async function onRequest(context) {
     }
     const formParams = new URLSearchParams(readRes.text);
     const inputCode = String(formParams.get('passcode') || '').trim();
-    const inputHash = inputCode ? await hashSharePasscode(inputCode, shareRow.passcode_salt, env) : '';
+    const validFormat = SHARE_PASSCODE_RE.test(inputCode);
+    const inputHash = validFormat ? await hashSharePasscode(inputCode, shareRow.passcode_salt, env) : '';
     const matched = Boolean(inputHash && await timingSafeEqualStr(inputHash, shareRow.passcode_hash));
     if (!matched) {
-      const updated = await incrementRateLimit(env.DB, rateKey, PASSCODE_WINDOW_SECONDS).catch(() => ({ count: 1 }));
-      const left = Math.max(0, MAX_PASSCODE_FAILURES - Number(updated.count || 1));
+      if (env.DISABLE_AUTH_DELAY !== 'true') {
+        const delayMs = Math.min(1000, attemptCount * 120);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+      }
+      const left = Math.max(0, MAX_PASSCODE_FAILURES - attemptCount);
       const tip = left > 0 ? `提取码错误，还可尝试 ${left} 次。` : '尝试次数过多，请 5 分钟后再试。';
-      return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads, tip, left > 0 ? 403 : 429);
+      const res = renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads, tip, left > 0 ? 403 : 429);
+      if (left === 0) {
+        const retryAfter = Math.max(1, Math.ceil((Number(attemptState.resetAt || Date.now()) - Date.now()) / 1000));
+        res.headers.set('Retry-After', String(retryAfter));
+      }
+      return res;
     }
     await clearRateLimit(env.DB, rateKey).catch(() => {});
   } else if (isPost) {

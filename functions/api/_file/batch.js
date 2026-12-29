@@ -20,6 +20,8 @@ import {
   moveFileMeta,
   revokeSharesByKeys,
   recordAuditLog,
+  runD1IndexWrite,
+  runD1SideEffect,
 } from '../_d1.js';
 
 const MAX_EXPANDED_MOVE_ITEMS = 6; // 与前端 MOVE_BATCH_SIZE 对齐，防止 expandFolder 在 Workers Free 上突破 50 子请求上限
@@ -51,9 +53,9 @@ export async function handleDelete(request, env, context) {
     purgeEdgeCache(context, request.url, key);
     if (env.DB) {
       await Promise.all([
-        deleteIndexedObjects(env.DB, [key]).catch(() => {}),
-        deleteFileMeta(env.DB, [key]).catch(() => {}),
-        revokeSharesByKeys(env.DB, [key], 'deleted').catch(() => {}),
+        runD1IndexWrite(env.DB, requestId, 'delete.objects', () => deleteIndexedObjects(env.DB, [key])),
+        runD1SideEffect(requestId, 'delete.file_meta', () => deleteFileMeta(env.DB, [key])),
+        runD1SideEffect(requestId, 'delete.revoke_shares', () => revokeSharesByKeys(env.DB, [key], 'deleted')),
       ]);
       recordAuditLog(context, env, request, {
         action: 'file.delete',
@@ -176,9 +178,9 @@ export async function handleBatchDelete(request, env, context) {
     purgeEdgeCache(context, request.url, validKeys);
     if (env.DB) {
       await Promise.all([
-        deleteIndexedObjects(env.DB, validKeys).catch(() => {}),
-        deleteFileMeta(env.DB, validKeys).catch(() => {}),
-        revokeSharesByKeys(env.DB, validKeys, 'deleted').catch(() => {}),
+        runD1IndexWrite(env.DB, requestId, 'batch_delete.objects', () => deleteIndexedObjects(env.DB, validKeys)),
+        runD1SideEffect(requestId, 'batch_delete.file_meta', () => deleteFileMeta(env.DB, validKeys)),
+        runD1SideEffect(requestId, 'batch_delete.revoke_shares', () => revokeSharesByKeys(env.DB, validKeys, 'deleted')),
       ]);
       recordAuditLog(context, env, request, {
         action: 'file.batch_delete',
@@ -461,9 +463,9 @@ export async function handleMove(request, env, context) {
         const moveMappings = copiedEntries.map(e => ({ from: e.fromKey, to: e.toKey }));
         const oldKeys = copiedEntries.map(e => e.fromKey);
         await Promise.all([
-          moveIndexedObjects(env.DB, moveMappings).catch(() => {}),
-          moveFileMeta(env.DB, moveMappings).catch(() => {}),
-          revokeSharesByKeys(env.DB, oldKeys, 'moved').catch(() => {}),
+          runD1IndexWrite(env.DB, requestId, 'move.objects', () => moveIndexedObjects(env.DB, moveMappings)),
+          runD1SideEffect(requestId, 'move.file_meta', () => moveFileMeta(env.DB, moveMappings)),
+          runD1SideEffect(requestId, 'move.revoke_shares', () => revokeSharesByKeys(env.DB, oldKeys, 'moved')),
         ]);
         recordAuditLog(context, env, request, {
           action: 'file.move',

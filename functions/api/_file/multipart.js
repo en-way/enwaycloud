@@ -12,7 +12,13 @@ import {
   isPlainObject,
   purgeEdgeCache,
 } from './common.js';
-import { upsertIndexedObject, revokeSharesByKeys, recordAuditLog } from '../_d1.js';
+import {
+  upsertIndexedObject,
+  revokeSharesByKeys,
+  recordAuditLog,
+  runD1IndexWrite,
+  runD1SideEffect,
+} from '../_d1.js';
 
 /**
  * POST /api/file?key=xxx&action=createMultipart
@@ -169,15 +175,17 @@ export async function handleCompleteMultipart(request, env, context) {
     if (env.DB) {
       const size = Number(object?.size ?? 0);
       await Promise.all([
-        upsertIndexedObject(env.DB, {
-          key,
-          size,
-          etag: object?.etag || null,
-          contentType: inferContentType(key),
-          uploadedAt: object?.uploaded || new Date(),
-          isDir: false,
-        }).catch(() => {}),
-        revokeSharesByKeys(env.DB, [key], 'overwritten').catch(() => {}),
+        runD1IndexWrite(env.DB, requestId, 'multipart.upsert_object', () =>
+          upsertIndexedObject(env.DB, {
+            key,
+            size,
+            etag: object?.etag || null,
+            contentType: inferContentType(key),
+            uploadedAt: object?.uploaded || new Date(),
+            isDir: false,
+          })
+        ),
+        runD1SideEffect(requestId, 'multipart.revoke_shares', () => revokeSharesByKeys(env.DB, [key], 'overwritten')),
       ]);
       recordAuditLog(context, env, request, {
         action: 'file.upload',

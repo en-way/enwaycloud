@@ -16,10 +16,10 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_03';
-import { state, dom, $, isModalVisible } from './state.js?v=20261229_03';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_03';
-import { optimisticAddFile } from './cache.js?v=20261229_03';
+} from './config.js?v=20261229_04';
+import { state, dom, $, isModalVisible } from './state.js?v=20261229_04';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_04';
+import { optimisticAddFile } from './cache.js?v=20261229_04';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_CHUNK_RETRIES = 2;

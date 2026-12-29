@@ -7,20 +7,20 @@ import {
   API,
   formatSize,
   escapeHtml,
-} from '../config.js?v=20261229_03';
+} from '../config.js?v=20261229_04';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20261229_03';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_03';
+} from '../state.js?v=20261229_04';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_04';
 import {
   loadAuditLogs,
   handleClearAuditLogs,
   triggerSyncR2Index,
   triggerRevokeAllSessions,
-} from './workspace.js?v=20261229_03';
+} from './workspace.js?v=20261229_04';
 
 export const SHARE_DEFAULTS_STORAGE_KEY = 'enwaycloud_share_defaults_v1';
 const ALLOWED_SHARE_TTLS = new Set([3600, 86400, 604800, 2592000]);
@@ -41,6 +41,7 @@ let indexStatusRequestSeq = 0;
 let sessionItems = [];
 let isRevokingOthers = false;
 let auditLoadedOnce = false;
+const kickingJtis = new Set();
 
 export function getShareDefaults() {
   const fallback = { ttlSeconds: 86400, maxDownloads: null };
@@ -182,7 +183,7 @@ export async function loadActiveSessions() {
 }
 
 async function handleKickSession(jti, isCurrent) {
-  if (!jti) return;
+  if (!jti || kickingJtis.has(jti)) return;
   const reqEpoch = state.authEpoch;
   const target = sessionItems.find(s => s.jti === jti);
   const label = target ? `${target.deviceLabel} · ${target.browser}` : '该设备';
@@ -193,8 +194,9 @@ async function handleKickSession(jti, isCurrent) {
       : '该设备下次访问任意接口时将立即失效并退回登录页。',
     { okText: isCurrent ? '确认退出' : '确认下线', variant: 'danger' }
   );
-  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden || kickingJtis.has(jti)) return;
 
+  kickingJtis.add(jti);
   try {
     const res = await apiFetch(`${API.meta}?action=session&jti=${encodeURIComponent(jti)}`, {
       method: 'DELETE',
@@ -212,6 +214,8 @@ async function handleKickSession(jti, isCurrent) {
   } catch (err) {
     if (reqEpoch !== state.authEpoch) return;
     showToast(err?.message || '下线失败，请稍后重试', 'error');
+  } finally {
+    kickingJtis.delete(jti);
   }
 }
 
@@ -406,6 +410,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     indexStatusRequestSeq++;
     sessionItems = [];
     auditLoadedOnce = false;
+    kickingJtis.clear();
     if (dom.sessionsList) dom.sessionsList.innerHTML = '';
   });
 }

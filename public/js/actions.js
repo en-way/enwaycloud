@@ -9,25 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_03';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_03';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_03';
+} from './config.js?v=20261229_04';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_04';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_04';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261229_03';
+} from './cache.js?v=20261229_04';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20261229_03';
+} from './ui.js?v=20261229_04';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261229_03';
+} from './actions/zip.js?v=20261229_04';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -36,17 +36,17 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261229_03';
+} from './actions/mobile.js?v=20261229_04';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261229_03';
+} from './actions/share.js?v=20261229_04';
 import {
   openShareManagerModal,
   closeShareManagerModal,
   refreshShareBadge,
   registerShareManagerHandlers,
-} from './actions/share-manager.js?v=20261229_03';
+} from './actions/share-manager.js?v=20261229_04';
 import {
   loadFileMetaMap,
   toggleFileStar,
@@ -55,12 +55,12 @@ import {
   moveFileMetaEntries,
   removeFileMetaEntries,
   registerWorkspaceHandlers,
-} from './actions/workspace.js?v=20261229_03';
+} from './actions/workspace.js?v=20261229_04';
 import {
   openSettingsModal,
   closeSettingsModal,
   registerSettingsHandlers,
-} from './actions/settings.js?v=20261229_03';
+} from './actions/settings.js?v=20261229_04';
 
 export {
   deduplicateSelectedKeys,
