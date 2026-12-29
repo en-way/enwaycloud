@@ -12,18 +12,18 @@ import {
   getFileType,
   escapeHtml,
   renderSvgIcon,
-} from '../config.js?v=20261227_10';
-import { dom } from '../state.js?v=20261227_10';
-import { apiFetch, downloadFile, showToast } from '../api.js?v=20261227_10';
-import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261227_10';
-import { loadScript } from '../vendor-loader.js?v=20261227_10';
+} from '../config.js?v=20261229_01';
+import { dom } from '../state.js?v=20261229_01';
+import { apiFetch, downloadFile, showToast } from '../api.js?v=20261229_01';
+import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261229_01';
+import { loadScript } from '../vendor-loader.js?v=20261229_01';
 import {
   MAX_ZIP_EXTRACT_BYTES,
   readZipEntryWithLimit,
   sanitizeDocxZipBlob,
   sanitizeDocxContainer,
-} from './security.js?v=20261227_10';
-import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261227_10';
+} from './security.js?v=20261229_01';
+import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261229_01';
 
 const XLSX_VENDOR_SRC = VENDOR_URLS.xlsx;
 const MAX_ZIP_DISPLAY_ENTRIES = 500;

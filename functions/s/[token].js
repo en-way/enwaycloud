@@ -213,7 +213,57 @@ export async function onRequest(context) {
     return renderErrorPage(403, '分享链接无效', '链接可能已损坏、被篡改，或因访问密码变更而全局失效。', isHead);
   }
 
-  const { key, etag: expectedEtag } = verified.payload;
+  const { id, key, etag: expectedEtag } = verified.payload;
+  if (!env.DB) {
+    return renderErrorPage(503, '服务暂不可用', '数据库绑定未配置，请联系空间管理员。', isHead);
+  }
+
+  try {
+    const shareRow = await env.DB.prepare(
+      'SELECT id, object_key, etag, expires_at, revoked_at FROM share_links WHERE id = ?'
+    ).bind(id).first();
+    if (!shareRow) {
+      return renderErrorPage(403, '分享链接无效', '该分享链接未登记、已被清理或已失效。', isHead);
+    }
+    if (shareRow.revoked_at !== null && shareRow.revoked_at !== undefined) {
+      return renderErrorPage(410, '分享链接已被撤销', '分享者已主动撤销该链接，如需访问请联系对方重新生成。', isHead);
+    }
+    if (Number(shareRow.expires_at) <= Math.floor(Date.now() / 1000)) {
+      return renderErrorPage(410, '分享链接已过期', '该临时链接已超过有效期，请联系分享者重新生成。', isHead);
+    }
+    if (shareRow.object_key !== key || !isExactEtagMatch(expectedEtag, shareRow.etag)) {
+      return renderErrorPage(403, '分享链接无效', '分享记录与令牌信息不一致，已拒绝访问。', isHead);
+    }
+  } catch (err) {
+    logStructured('error', 'share.db_lookup_failed', {
+      requestId,
+      id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return renderErrorPage(500, '服务暂不可用', '校验分享状态时发生临时错误，请稍后重试。', isHead);
+  }
+
+  const recordShareDownload = () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const task = Promise.resolve()
+      .then(() =>
+        env.DB.prepare(
+          'UPDATE share_links SET download_count = download_count + 1, last_downloaded_at = ? WHERE id = ?'
+        ).bind(nowSec, id).run()
+      )
+      .catch((err) => {
+        logStructured('warn', 'share.download_count_failed', {
+          requestId,
+          id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    if (context && typeof context.waitUntil === 'function') {
+      context.waitUntil(task);
+    }
+    return task;
+  };
+
   const fileName = key.split('/').pop() || 'file';
   const rangeHeader = request.headers.get('Range');
   const ifRangeHeader = request.headers.get('If-Range');
@@ -336,10 +386,14 @@ export async function onRequest(context) {
       const end = offset + length - 1;
       headers.set('Content-Range', `bytes ${offset}-${end}/${totalSize}`);
       headers.set('Content-Length', String(length));
+      if (offset === 0) {
+        recordShareDownload();
+      }
       return new Response(obj.body, { status: 206, headers });
     }
 
     headers.set('Content-Length', String(totalSize));
+    recordShareDownload();
     return new Response(obj.body, { status: 200, headers });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

@@ -9,25 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261227_10';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261227_10';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261227_10';
+} from './config.js?v=20261229_01';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_01';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_01';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261227_10';
+} from './cache.js?v=20261229_01';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20261227_10';
+} from './ui.js?v=20261229_01';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261227_10';
+} from './actions/zip.js?v=20261229_01';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -36,11 +36,17 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261227_10';
+} from './actions/mobile.js?v=20261229_01';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261227_10';
+} from './actions/share.js?v=20261229_01';
+import {
+  openShareManagerModal,
+  closeShareManagerModal,
+  refreshShareBadge,
+  registerShareManagerHandlers,
+} from './actions/share-manager.js?v=20261229_01';
 
 export {
   deduplicateSelectedKeys,
@@ -55,6 +61,10 @@ export {
   closeRowSheet,
   openShareModal,
   closeShareModal,
+  openShareManagerModal,
+  closeShareManagerModal,
+  refreshShareBadge,
+  registerShareManagerHandlers,
 };
 
 let actionNavHandlers = {

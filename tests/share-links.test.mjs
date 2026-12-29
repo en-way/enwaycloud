@@ -7,6 +7,7 @@ import {
   signSessionToken,
   verifySessionToken,
   isExactEtagMatch,
+  toBase64Url,
 } from '../functions/api/_utils.js';
 import { inferContentType } from '../functions/api/_file/mime.js';
 import { onRequest as shareApiOnRequest } from '../functions/api/share.js';
@@ -65,19 +66,177 @@ function makeMemoryBucket(initial = {}) {
   };
 }
 
+function makeMemoryD1() {
+  const rows = new Map();
+  let failDownloadCountUpdate = false;
+  const db = {
+    rows,
+    setFailDownloadCountUpdate(v) { failDownloadCountUpdate = Boolean(v); },
+    insertRow(row) { rows.set(row.id, { ...row }); },
+    prepare(sql) {
+      const norm = sql.replace(/\s+/g, ' ').trim();
+      let bound = [];
+      const stmt = {
+        bind(...args) {
+          bound = args;
+          return stmt;
+        },
+        async all() {
+          if (norm.startsWith('SELECT id, token, object_key')) {
+            const limit = Number(bound[0] ?? 200);
+            const sorted = Array.from(rows.values())
+              .sort((a, b) => Number(b.created_at) - Number(a.created_at))
+              .slice(0, limit)
+              .map(r => ({ ...r }));
+            return { results: sorted, success: true };
+          }
+          throw new Error(`Unsupported D1 all() SQL: ${norm}`);
+        },
+        async first() {
+          if (norm.includes('AS total_count')) {
+            const nowSec = Number(bound[0]);
+            const all = Array.from(rows.values());
+            let revoked_count = 0;
+            let expired_count = 0;
+            let active_count = 0;
+            for (const r of all) {
+              if (r.revoked_at !== null && r.revoked_at !== undefined) revoked_count++;
+              else if (Number(r.expires_at) <= nowSec) expired_count++;
+              else active_count++;
+            }
+            return { total_count: all.length, revoked_count, expired_count, active_count };
+          }
+          if (norm.startsWith('SELECT id, object_key, etag, expires_at, revoked_at FROM share_links WHERE id = ?')) {
+            const row = rows.get(bound[0]);
+            return row ? { ...row } : null;
+          }
+          if (norm.startsWith('SELECT id, revoked_at FROM share_links WHERE id = ?')) {
+            const row = rows.get(bound[0]);
+            return row ? { id: row.id, revoked_at: row.revoked_at } : null;
+          }
+          throw new Error(`Unsupported D1 first() SQL: ${norm}`);
+        },
+        async run() {
+          if (norm.startsWith('INSERT INTO share_links')) {
+            const [id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at] = bound;
+            rows.set(id, {
+              id,
+              token,
+              object_key,
+              etag,
+              file_size,
+              ttl_seconds,
+              created_at,
+              expires_at,
+              revoked_at: null,
+              download_count: 0,
+              last_downloaded_at: null,
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('UPDATE share_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL')) {
+            const [revokedAt, id] = bound;
+            const row = rows.get(id);
+            if (!row || (row.revoked_at !== null && row.revoked_at !== undefined)) {
+              return { success: true, meta: { changes: 0 } };
+            }
+            row.revoked_at = revokedAt;
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('DELETE FROM share_links WHERE revoked_at IS NOT NULL OR expires_at <= ?')) {
+            const nowSec = Number(bound[0]);
+            let changes = 0;
+            for (const [id, row] of Array.from(rows.entries())) {
+              if ((row.revoked_at !== null && row.revoked_at !== undefined) || Number(row.expires_at) <= nowSec) {
+                rows.delete(id);
+                changes++;
+              }
+            }
+            return { success: true, meta: { changes } };
+          }
+          if (norm.startsWith('UPDATE share_links SET download_count = download_count + 1')) {
+            if (failDownloadCountUpdate) {
+              throw new Error('simulated D1 write error');
+            }
+            const [lastDl, id] = bound;
+            const row = rows.get(id);
+            if (!row) return { success: true, meta: { changes: 0 } };
+            row.download_count = Number(row.download_count ?? 0) + 1;
+            row.last_downloaded_at = lastDl;
+            return { success: true, meta: { changes: 1 } };
+          }
+          throw new Error(`Unsupported D1 run() SQL: ${norm}`);
+        },
+      };
+      return stmt;
+    },
+  };
+  return db;
+}
+
 const TEST_ENV = {
   DRIVE_PASSWORD: 'test-password-123',
   SESSION_SECRET: 'test-session-secret-xyz',
 };
 
-describe('share token signing, verification & domain separation', () => {
-  it('round-trips valid share token and rejects tampering and expiration', async () => {
-    const { token, exp } = await signShareToken({ key: 'docs/a.pdf', etag: '"etag-1"' }, TEST_ENV, 3600);
+async function mintLegacyV1Token(key, etag, env, ttlSeconds = 3600) {
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const payload = JSON.stringify({ v: 1, p: 'share', k: key, e: etag, exp });
+  const payloadB64 = toBase64Url(encoder.encode(payload));
+  const keyMaterial = await crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`enwaycloud-share-v1:${env.SESSION_SECRET}:${env.DRIVE_PASSWORD}`)
+  );
+  const hmacKey = await crypto.subtle.importKey('raw', keyMaterial, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(payloadB64)));
+  return `${payloadB64}.${toBase64Url(sig)}`;
+}
+
+async function mintAndRegister(db, { key, etag, size = 0 }, env = TEST_ENV, ttlSeconds = 3600) {
+  const { token, exp, id } = await signShareToken({ key, etag }, env, ttlSeconds);
+  const nowSec = Math.floor(Date.now() / 1000);
+  db.insertRow({
+    id,
+    token,
+    object_key: key,
+    etag: etag.startsWith('"') ? etag : `"${etag}"`,
+    file_size: size,
+    ttl_seconds: ttlSeconds,
+    created_at: nowSec,
+    expires_at: exp,
+    revoked_at: null,
+    download_count: 0,
+    last_downloaded_at: null,
+  });
+  return { token, exp, id };
+}
+
+function makeCtxWithWaitUntil() {
+  const pending = [];
+  return {
+    waitUntil(promise) {
+      pending.push(promise);
+    },
+    async flush() {
+      await Promise.all(pending);
+    },
+  };
+}
+
+describe('share token v2 signing, strict verification & domain separation', () => {
+  it('round-trips valid v2 share token with jti and rejects tampering, expiration, and legacy v1 tokens', async () => {
+    const { token, exp, id } = await signShareToken({ key: 'docs/a.pdf', etag: '"etag-1"' }, TEST_ENV, 3600);
     assert.ok(exp > Math.floor(Date.now() / 1000));
+    assert.match(id, /^[A-Za-z0-9_-]{16,64}$/);
     const ok = await verifyShareToken(token, TEST_ENV);
     assert.equal(ok.ok, true);
+    assert.equal(ok.payload.id, id);
     assert.equal(ok.payload.key, 'docs/a.pdf');
     assert.equal(ok.payload.etag, 'etag-1');
+
+    // Legacy v1 stateless token must be rejected immediately (strict mode)
+    const legacyV1 = await mintLegacyV1Token('docs/a.pdf', 'etag-1', TEST_ENV, 3600);
+    assert.deepEqual(await verifyShareToken(legacyV1, TEST_ENV), { ok: false, reason: 'invalid' });
 
     const badSig = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
     assert.deepEqual(await verifyShareToken(badSig, TEST_ENV), { ok: false, reason: 'invalid' });
@@ -105,24 +264,32 @@ describe('share token signing, verification & domain separation', () => {
   });
 });
 
-describe('POST /api/share', () => {
-  it('validates method, missing secret, directory key, TTL bounds, and missing file', async () => {
+describe('GET/POST/DELETE /api/share (D1-backed)', () => {
+  it('validates method, missing DB, missing secret, directory key, TTL bounds, and missing file', async () => {
     const bucket = makeMemoryBucket({
       'docs/hello.txt': { bytes: encoder.encode('hello world'), etag: 'etag-hello' },
     });
+    const db = makeMemoryD1();
 
-    const getRes = await shareApiOnRequest({
+    const putRes = await shareApiOnRequest({
+      request: new Request('https://drive.example.com/api/share', { method: 'PUT' }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+    });
+    assert.equal(putRes.status, 405);
+    assert.equal(putRes.headers.get('Allow'), 'GET, POST, DELETE');
+
+    const noDbRes = await shareApiOnRequest({
       request: new Request('https://drive.example.com/api/share', { method: 'GET' }),
       env: { ...TEST_ENV, R2_BUCKET: bucket },
     });
-    assert.equal(getRes.status, 405);
+    assert.equal(noDbRes.status, 503);
 
     const noSecretRes = await shareApiOnRequest({
       request: new Request('https://drive.example.com/api/share', {
         method: 'POST',
         body: JSON.stringify({ key: 'docs/hello.txt' }),
       }),
-      env: { R2_BUCKET: bucket },
+      env: { R2_BUCKET: bucket, DB: db },
     });
     assert.equal(noSecretRes.status, 503);
 
@@ -131,7 +298,7 @@ describe('POST /api/share', () => {
         method: 'POST',
         body: JSON.stringify({ key: 'docs/' }),
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
     });
     assert.equal(dirRes.status, 400);
 
@@ -140,7 +307,7 @@ describe('POST /api/share', () => {
         method: 'POST',
         body: JSON.stringify({ key: 'docs/hello.txt', ttlSeconds: 31 * 86400 }),
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
     });
     assert.equal(badTtlRes.status, 400);
 
@@ -149,7 +316,7 @@ describe('POST /api/share', () => {
         method: 'POST',
         body: JSON.stringify({ key: 'docs/hello.txt', ttlSeconds: '3600' }),
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
     });
     assert.equal(strTtlRes.status, 400);
 
@@ -163,62 +330,177 @@ describe('POST /api/share', () => {
         method: 'POST',
         body: JSON.stringify({ key: 'docs/missing.txt' }),
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
     });
     assert.equal(missingRes.status, 404);
   });
 
-  it('mints a single direct-download shareUrl bound to authoritative R2 head ETag', async () => {
+  it('mints v2 shareUrl, inserts into D1, lists statuses, revokes single link (410), and cleans up expired/revoked only', async () => {
     const bucket = makeMemoryBucket({
       'docs/hello.txt': { bytes: encoder.encode('hello world'), etag: 'auth-etag' },
+      'docs/old.txt': { bytes: encoder.encode('old'), etag: 'old-etag' },
     });
-    const res = await shareApiOnRequest({
+    const db = makeMemoryD1();
+
+    // POST creates active share #1
+    const res1 = await shareApiOnRequest({
       request: new Request('https://enwaycloud.0000075.xyz/api/share', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key: 'docs/hello.txt', ttlSeconds: 3600, etag: 'spoofed-etag' }),
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
     });
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.success, true);
-    assert.equal(data.etag, '"auth-etag"');
-    assert.ok(data.shareUrl.startsWith('https://enwaycloud.0000075.xyz/s/'));
-    assert.equal(data.shareUrl.includes('?dl='), false);
-    assert.equal('downloadUrl' in data, false);
-    assert.equal('downloadPath' in data, false);
+    assert.equal(res1.status, 200);
+    const created1 = await res1.json();
+    assert.equal(created1.success, true);
+    assert.equal(created1.etag, '"auth-etag"');
+    assert.equal(created1.status, 'active');
+    assert.equal(created1.downloadCount, 0);
+    assert.ok(created1.shareUrl.startsWith('https://enwaycloud.0000075.xyz/s/'));
+    assert.equal(created1.shareUrl.includes('?dl='), false);
+    assert.equal('downloadUrl' in created1, false);
+    assert.equal('downloadPath' in created1, false);
+
+    // POST creates share #2 to be revoked
+    const res2 = await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'docs/old.txt', ttlSeconds: 3600 }),
+      }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+    });
+    const created2 = await res2.json();
+
+    // Seed an expired share #3 directly
+    const nowSec = Math.floor(Date.now() / 1000);
+    db.insertRow({
+      id: 'expired_share_id_00001',
+      token: 'expired-tok',
+      object_key: 'docs/expired.txt',
+      etag: '"e-exp"',
+      file_size: 42,
+      ttl_seconds: 60,
+      created_at: nowSec - 120,
+      expires_at: nowSec - 10,
+      revoked_at: null,
+      download_count: 3,
+      last_downloaded_at: nowSec - 50,
+    });
+
+    // Revoke share #2
+    const badDelRes = await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share?id=bad', { method: 'DELETE' }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+    });
+    assert.equal(badDelRes.status, 400);
+
+    const notFoundDelRes = await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share?id=missing_share_id_0000', { method: 'DELETE' }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+    });
+    assert.equal(notFoundDelRes.status, 404);
+
+    const revokeRes = await shareApiOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/api/share?id=${encodeURIComponent(created2.id)}`, { method: 'DELETE' }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+    });
+    assert.equal(revokeRes.status, 200);
+    const revokeData = await revokeRes.json();
+    assert.equal(revokeData.success, true);
+    assert.ok(revokeData.revokedAt);
+
+    // Revoked share #2 returns 410 immediately on GET and HEAD
+    const tok2 = created2.sharePath.slice(3);
+    const getRevoked = await sharePublicOnRequest({
+      request: new Request(created2.shareUrl),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+      params: { token: tok2 },
+    });
+    assert.equal(getRevoked.status, 410);
+    assert.match(await getRevoked.text(), /已被撤销/);
+
+    const headRevoked = await sharePublicOnRequest({
+      request: new Request(created2.shareUrl, { method: 'HEAD' }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+      params: { token: tok2 },
+    });
+    assert.equal(headRevoked.status, 410);
+    assert.equal(await headRevoked.text(), '');
+
+    // GET /api/share lists all 3 with accurate counts
+    const listRes = await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share'),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+    });
+    assert.equal(listRes.status, 200);
+    const listData = await listRes.json();
+    assert.equal(listData.totalCount, 3);
+    assert.equal(listData.activeCount, 1);
+    assert.equal(listData.expiredCount, 1);
+    assert.equal(listData.revokedCount, 1);
+    assert.equal(listData.shares.find(s => s.id === created1.id).status, 'active');
+    assert.equal(listData.shares.find(s => s.id === created2.id).status, 'revoked');
+    assert.equal(listData.shares.find(s => s.id === 'expired_share_id_00001').status, 'expired');
+
+    // Cleanup removes ONLY expired + revoked (2 rows) and preserves active #1
+    const cleanupRes = await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share?action=cleanup', { method: 'DELETE' }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+    });
+    assert.equal(cleanupRes.status, 200);
+    assert.equal((await cleanupRes.json()).deletedCount, 2);
+    assert.equal(db.rows.size, 1);
+    assert.ok(db.rows.has(created1.id));
   });
 });
 
-describe('GET/HEAD /s/[token] direct download', () => {
-  it('downloads directly on GET, probes cleanly on HEAD, enforces attachment + sandbox CSP + X-Robots-Tag, and handles Range 206', async () => {
+describe('GET/HEAD /s/[token] strict D1 check & atomic download count', () => {
+  it('downloads directly on GET, counts atomically skipping HEAD and mid-range chunks, and ignores count write failures', async () => {
     const xssKey = 'files/<img src=x onerror=alert(1)>.txt';
     const content = encoder.encode('0123456789ABCDEF');
     const bucket = makeMemoryBucket({
       [xssKey]: { bytes: content, etag: 'e-xss' },
     });
-    const { token } = await signShareToken({ key: xssKey, etag: 'e-xss' }, TEST_ENV, 3600);
+    const db = makeMemoryD1();
+    const { token, id } = await mintAndRegister(db, { key: xssKey, etag: 'e-xss', size: content.byteLength });
 
-    // HEAD returns download headers with no body
+    // Unregistered valid v2 token -> 403
+    const { token: ghostToken } = await signShareToken({ key: xssKey, etag: 'e-xss' }, TEST_ENV, 3600);
+    const ghostRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${ghostToken}`),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+      params: { token: ghostToken },
+    });
+    assert.equal(ghostRes.status, 403);
+
+    // HEAD returns download headers with no body and does NOT increment download_count
+    const ctxHead = makeCtxWithWaitUntil();
     const headRes = await sharePublicOnRequest({
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, { method: 'HEAD' }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
+      waitUntil: ctxHead.waitUntil.bind(ctxHead),
     });
+    await ctxHead.flush();
     assert.equal(headRes.status, 200);
     assert.equal(headRes.headers.get('Content-Length'), '16');
     assert.equal(headRes.headers.get('Accept-Ranges'), 'bytes');
     assert.equal(headRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
     assert.match(headRes.headers.get('Content-Disposition') || '', /^attachment;/);
     assert.equal(await headRes.text(), '');
+    assert.equal(db.rows.get(id).download_count, 0);
 
-    // Direct GET downloads file immediately
+    // Direct GET downloads file immediately and increments count -> 1
+    const ctxGet = makeCtxWithWaitUntil();
     const dlRes = await sharePublicOnRequest({
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
+      waitUntil: ctxGet.waitUntil.bind(ctxGet),
     });
+    await ctxGet.flush();
     assert.equal(dlRes.status, 200);
     assert.equal(dlRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
     assert.equal(dlRes.headers.get('X-Frame-Options'), 'DENY');
@@ -226,18 +508,53 @@ describe('GET/HEAD /s/[token] direct download', () => {
     assert.match(dlRes.headers.get('Content-Disposition') || '', /^attachment;/);
     assert.equal(dlRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
     assert.equal(await dlRes.text(), '0123456789ABCDEF');
+    assert.equal(db.rows.get(id).download_count, 1);
+    assert.ok(db.rows.get(id).last_downloaded_at > 0);
 
-    // Range 206
+    // Mid-range chunk (offset=4 > 0) does NOT increment download_count
+    const ctxMidRange = makeCtxWithWaitUntil();
     const rangeRes = await sharePublicOnRequest({
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
         headers: { Range: 'bytes=4-7' },
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
+      waitUntil: ctxMidRange.waitUntil.bind(ctxMidRange),
     });
+    await ctxMidRange.flush();
     assert.equal(rangeRes.status, 206);
     assert.equal(rangeRes.headers.get('Content-Range'), 'bytes 4-7/16');
     assert.equal(await rangeRes.text(), '4567');
+    assert.equal(db.rows.get(id).download_count, 1);
+
+    // Initial range chunk (offset=0) increments count -> 2
+    const ctxZeroRange = makeCtxWithWaitUntil();
+    const zeroRangeRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
+        headers: { Range: 'bytes=0-3' },
+      }),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+      params: { token },
+      waitUntil: ctxZeroRange.waitUntil.bind(ctxZeroRange),
+    });
+    await ctxZeroRange.flush();
+    assert.equal(zeroRangeRes.status, 206);
+    assert.equal(await zeroRangeRes.text(), '0123');
+    assert.equal(db.rows.get(id).download_count, 2);
+
+    // Simulated D1 counter write error does NOT block streaming download
+    db.setFailDownloadCountUpdate(true);
+    const ctxErr = makeCtxWithWaitUntil();
+    const resilientRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+      params: { token },
+      waitUntil: ctxErr.waitUntil.bind(ctxErr),
+    });
+    await ctxErr.flush();
+    assert.equal(resilientRes.status, 200);
+    assert.equal(await resilientRes.text(), '0123456789ABCDEF');
+    assert.equal(db.rows.get(id).download_count, 2);
   });
 
   it('forces attachment and sandbox CSP on SVG/HTML/PDF', async () => {
@@ -245,11 +562,12 @@ describe('GET/HEAD /s/[token] direct download', () => {
       'evil.svg': { bytes: encoder.encode('<svg onload=alert(1)>'), etag: 'e-svg' },
       'doc.pdf': { bytes: encoder.encode('%PDF-1.4'), etag: 'e-pdf' },
     });
+    const db = makeMemoryD1();
     for (const [key, etag] of [['evil.svg', 'e-svg'], ['doc.pdf', 'e-pdf']]) {
-      const { token } = await signShareToken({ key, etag }, TEST_ENV, 3600);
+      const { token } = await mintAndRegister(db, { key, etag });
       const res = await sharePublicOnRequest({
         request: new Request(`https://enwaycloud.0000075.xyz/s/${token}?inline=1`),
-        env: { ...TEST_ENV, R2_BUCKET: bucket },
+        env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
         params: { token },
       });
       assert.equal(res.status, 200);
@@ -262,12 +580,21 @@ describe('GET/HEAD /s/[token] direct download', () => {
     const bucket = makeMemoryBucket({
       'doc.pdf': { bytes: encoder.encode('v1'), etag: 'etag-v1' },
     });
-    const { token } = await signShareToken({ key: 'doc.pdf', etag: 'etag-v1' }, TEST_ENV, 3600);
+    const db = makeMemoryD1();
+    const { token } = await mintAndRegister(db, { key: 'doc.pdf', etag: 'etag-v1' });
+
+    // Missing DB binding -> 503
+    const noDbRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
+      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      params: { token },
+    });
+    assert.equal(noDbRes.status, 503);
 
     // Invalid token -> 403 scriptless HTML
     const badRes = await sharePublicOnRequest({
       request: new Request('https://enwaycloud.0000075.xyz/s/invalid-token'),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token: 'invalid-token' },
     });
     assert.equal(badRes.status, 403);
@@ -279,14 +606,14 @@ describe('GET/HEAD /s/[token] direct download', () => {
     bucket.map.set('doc.pdf', { bytes: encoder.encode('v2'), etag: 'etag-v2' });
     const overwrittenRes = await sharePublicOnRequest({
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
     });
     assert.equal(overwrittenRes.status, 410);
 
     const overwrittenHead = await sharePublicOnRequest({
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, { method: 'HEAD' }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
     });
     assert.equal(overwrittenHead.status, 410);
@@ -296,7 +623,7 @@ describe('GET/HEAD /s/[token] direct download', () => {
     bucket.map.delete('doc.pdf');
     const deletedRes = await sharePublicOnRequest({
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
     });
     assert.equal(deletedRes.status, 404);
@@ -325,17 +652,18 @@ describe('share audit regressions', () => {
     assert.equal(isExactEtagMatch('etag-1', 'etag-2'), false);
   });
 
-  it('blocks ALLOW_PUBLIC_ACCESS share minting and caps chunked JSON bodies without Content-Length', async () => {
+  it('blocks ALLOW_PUBLIC_ACCESS share operations and caps chunked JSON bodies without Content-Length', async () => {
     const bucket = makeMemoryBucket({
       'docs/hello.txt': { bytes: encoder.encode('hello'), etag: 'e1' },
     });
+    const db = makeMemoryD1();
 
     const pubRes = await shareApiOnRequest({
       request: new Request('https://drive.example.com/api/share', {
         method: 'POST',
         body: JSON.stringify({ key: 'docs/hello.txt' }),
       }),
-      env: { ALLOW_PUBLIC_ACCESS: 'true', SESSION_SECRET: 's', R2_BUCKET: bucket },
+      env: { ALLOW_PUBLIC_ACCESS: 'true', SESSION_SECRET: 's', R2_BUCKET: bucket, DB: db },
     });
     assert.equal(pubRes.status, 403);
 
@@ -351,7 +679,7 @@ describe('share audit regressions', () => {
         body: stream,
         duplex: 'half',
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
     });
     assert.equal(bigRes.status, 413);
   });
@@ -367,6 +695,7 @@ describe('share audit regressions', () => {
       [fileKey]: { bytes: encoder.encode('0123456789'), etag: 'etag-pdf', uploaded },
       'empty.txt': { bytes: new Uint8Array(0), etag: 'etag-empty', uploaded },
     });
+    const db = makeMemoryD1();
     const origHead = bucket.head.bind(bucket);
     bucket.head = async k => {
       headCalls++;
@@ -374,8 +703,8 @@ describe('share audit regressions', () => {
     };
     const origHeadWrapped = bucket.head;
 
-    const { token } = await signShareToken({ key: fileKey, etag: 'etag-pdf' }, TEST_ENV, 3600);
-    const { token: emptyToken } = await signShareToken({ key: 'empty.txt', etag: 'etag-empty' }, TEST_ENV, 3600);
+    const { token } = await mintAndRegister(db, { key: fileKey, etag: 'etag-pdf', size: 10 });
+    const { token: emptyToken } = await mintAndRegister(db, { key: 'empty.txt', etag: 'etag-empty', size: 0 });
 
     // HEAD Range 206 + RFC 5987 encoding of '()*
     const dlHead = await sharePublicOnRequest({
@@ -383,7 +712,7 @@ describe('share audit regressions', () => {
         method: 'HEAD',
         headers: { Range: 'bytes=2-5' },
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
     });
     assert.equal(dlHead.status, 206);
@@ -396,7 +725,7 @@ describe('share audit regressions', () => {
       request: new Request(`https://enwaycloud.0000075.xyz/s/${emptyToken}`, {
         headers: { Range: 'bytes=0-0' },
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token: emptyToken },
     });
     assert.equal(zeroRange.status, 416);
@@ -408,7 +737,7 @@ describe('share audit regressions', () => {
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
         headers: { 'If-Range': '"etag-pdf"' },
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
     });
     assert.equal(noRangeRes.status, 200);
@@ -420,7 +749,7 @@ describe('share audit regressions', () => {
         request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
           headers: { Range: 'bytes=0-3', 'If-Range': badIfRange },
         }),
-        env: { ...TEST_ENV, R2_BUCKET: bucket },
+        env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
         params: { token },
       });
       assert.equal(res.status, 200, `expected 200 for If-Range=${JSON.stringify(badIfRange)}`);
@@ -431,7 +760,7 @@ describe('share audit regressions', () => {
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
         headers: { Range: 'bytes=0-3', 'If-Range': uploaded.toUTCString() },
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
     });
     assert.equal(exactDateRes.status, 206);
@@ -446,7 +775,7 @@ describe('share audit regressions', () => {
       request: new Request(`https://enwaycloud.0000075.xyz/s/${token}`, {
         headers: { Range: 'bytes=0-3', 'If-Range': '"etag-pdf"' },
       }),
-      env: { ...TEST_ENV, R2_BUCKET: bucket },
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
       params: { token },
     });
     assert.equal(weakRes.status, 200);

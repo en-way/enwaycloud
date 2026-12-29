@@ -5,24 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261227_10" />
-  <link rel="modulepreload" href="/js/config.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/state.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/api.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/cache.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/ui.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/preview.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/upload.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/actions/zip.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/actions/share.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/actions.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/preview/security.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/preview/session.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/preview/image.js?v=20261227_10" />
-  <link rel="modulepreload" href="/js/preview/docs.js?v=20261227_10" />
+  <link rel="stylesheet" href="/style.css?v=20261229_01" />
+  <link rel="modulepreload" href="/js/config.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/state.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/api.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/cache.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/ui.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/preview.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/upload.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/actions.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_01" />
+  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_01" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📁</text></svg>" />
 </head>
 <body>
@@ -153,6 +154,17 @@
             </button>
           </nav>
           <p id="type-nav-hint" class="sidebar-hint" hidden>文件较多，请进入目录浏览</p>
+        </div>
+
+        <div class="sidebar-section sidebar-share-section">
+          <button type="button" id="btn-open-share-manager" class="sidebar-nav-item sidebar-share-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+            </svg>
+            <span>分享管理</span>
+            <span id="share-active-badge" class="sidebar-share-badge" hidden>0</span>
+          </button>
         </div>
 
         <div class="sidebar-section">
@@ -305,6 +317,7 @@
               <span class="refresh-label">刷新</span>
             </button>
             <input type="file" id="file-input" multiple hidden aria-hidden="true" />
+            <input type="file" id="folder-input" webkitdirectory directory multiple hidden aria-hidden="true" />
             <div class="desktop-primary-actions">
               <button id="btn-mkdir" class="btn btn-secondary" type="button">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -314,14 +327,38 @@
                 </svg>
                 <span>新建文件夹</span>
               </button>
-              <button id="btn-upload" class="btn btn-primary" type="button">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-                  <polyline points="17 8 12 3 7 8"/>
-                  <line x1="12" x2="12" y1="3" y2="15"/>
-                </svg>
-                <span>上传文件</span>
-              </button>
+              <div id="upload-menu-wrap" class="upload-menu-wrap">
+                <button id="btn-upload" class="btn btn-primary" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="upload-menu">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+                    <polyline points="17 8 12 3 7 8"/>
+                    <line x1="12" x2="12" y1="3" y2="15"/>
+                  </svg>
+                  <span>上传</span>
+                  <svg class="upload-menu-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </button>
+                <div id="upload-menu" class="upload-menu" role="menu" aria-label="上传选项" hidden>
+                  <button id="btn-upload-files" class="upload-menu-item" type="button" role="menuitem">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+                      <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+                      <path d="M12 12v6"/>
+                      <path d="m9 15 3-3 3 3"/>
+                    </svg>
+                    <span>上传文件</span>
+                  </button>
+                  <button id="btn-upload-folder" class="upload-menu-item" type="button" role="menuitem">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+                      <path d="M12 11v6"/>
+                      <path d="m9.5 13.5 2.5-2.5 2.5 2.5"/>
+                    </svg>
+                    <span>上传文件夹</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -342,8 +379,8 @@
                 <line x1="12" x2="12" y1="3" y2="15"/>
               </svg>
             </div>
-            <h3>释放文件即可上传</h3>
-            <p>文件将保存到当前目录</p>
+            <h3>释放文件或文件夹即可上传</h3>
+            <p>将保留目录层级并保存到当前位置</p>
           </div>
         </div>
 
@@ -520,6 +557,16 @@
           </svg>
         </span>
         <span>上传文件</span>
+      </button>
+      <button id="fab-btn-upload-folder" class="fab-menu-item" type="button" role="menuitem">
+        <span class="fab-menu-icon is-green">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>
+            <path d="M12 11v6"/>
+            <path d="m9.5 13.5 2.5-2.5 2.5 2.5"/>
+          </svg>
+        </span>
+        <span>上传文件夹</span>
       </button>
       <button id="fab-btn-mkdir" class="fab-menu-item" type="button" role="menuitem">
         <span class="fab-menu-icon is-amber">
@@ -829,10 +876,48 @@
       </div>
 
       <p id="share-expiry-text" class="share-expiry-text" hidden></p>
-      <p class="share-note">免数据库签名直链，打开即下载（微信内若无法下载，请点右上角「在浏览器打开」）。覆盖或删除文件、修改访问密码（或 SESSION_SECRET）后自动失效。</p>
+      <p class="share-note">受 D1 托管的限时签名直链，打开即下载并自动统计次数（微信内若无法下载，请点右上角「在浏览器打开」）。可在「分享管理」中随时撤销，覆盖/删除文件或修改密码后自动失效。</p>
+
+      <div class="modal-actions share-modal-actions">
+        <button type="button" id="btn-open-share-manager-from-modal" class="btn btn-ghost btn-sm share-manage-shortcut">管理全部链接 →</button>
+        <button type="button" id="btn-share-done" class="btn btn-secondary">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════
+       D1 分享链接管理 Modal
+  ═══════════════════════════════════════════════ -->
+  <div id="share-manager-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="share-manager-title">
+    <div class="modal-box share-manager-box">
+      <div class="share-manager-header">
+        <div>
+          <h2 id="share-manager-title" class="share-modal-title">分享链接管理</h2>
+          <p class="share-manager-subtitle">查看下载统计、复制测试链接，或随时撤销已发出的分享</p>
+        </div>
+        <button type="button" id="btn-share-manager-close" class="btn-icon" aria-label="关闭分享管理弹窗" title="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="share-manager-toolbar">
+        <div id="share-manager-summary" class="share-manager-summary"></div>
+        <div class="share-manager-toolbar-actions">
+          <button type="button" id="btn-share-manager-refresh" class="btn btn-secondary btn-xs">刷新</button>
+          <button type="button" id="btn-share-manager-cleanup" class="btn btn-danger-ghost btn-xs" disabled>清理失效记录</button>
+        </div>
+      </div>
+
+      <p id="share-manager-status" class="share-status" aria-live="polite" hidden></p>
+      <p id="share-manager-error" class="error-text" role="alert" hidden></p>
+
+      <div id="share-manager-list" class="share-manager-list" role="region" aria-label="分享链接列表"></div>
 
       <div class="modal-actions">
-        <button type="button" id="btn-share-done" class="btn btn-secondary">完成</button>
+        <button type="button" id="btn-share-manager-done" class="btn btn-secondary">关闭</button>
       </div>
     </div>
   </div>
@@ -842,6 +927,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261227_10"></script>
+  <script type="module" src="/app.js?v=20261229_01"></script>
 </body>
 </html>

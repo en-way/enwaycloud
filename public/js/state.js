@@ -3,7 +3,7 @@
  * 全局应用状态、DOM 引用缓存与全盘虚拟树持久化读写
  */
 
-import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261227_10';
+import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261229_01';
 
 // 清理历史版本遗留在 localStorage 中的明文密码（安全迁移）
 try {
@@ -100,6 +100,8 @@ export const dom = {
   typeNav:              $('type-nav'),
   typeNavHint:          $('type-nav-hint'),
   sidebarTree:          $('sidebar-tree'),
+  btnOpenShareManager:  $('btn-open-share-manager'),
+  shareActiveBadge:     $('share-active-badge'),
   breadcrumb:           $('breadcrumb'),
   storageBadge:         $('storage-badge'),
   storageBarSegments:   $('storage-bar-segments'),
@@ -116,8 +118,13 @@ export const dom = {
   sortMenu:             $('sort-menu'),
   btnLogout:            $('btn-logout'),
 
+  uploadMenuWrap:       $('upload-menu-wrap'),
   btnUpload:            $('btn-upload'),
+  uploadMenu:           $('upload-menu'),
+  btnUploadFiles:       $('btn-upload-files'),
+  btnUploadFolder:      $('btn-upload-folder'),
   fileInput:            $('file-input'),
+  folderInput:          $('folder-input'),
   btnMkdir:             $('btn-mkdir'),
   searchInput:          $('search-input'),
   btnClearSearch:       $('btn-clear-search'),
@@ -160,6 +167,7 @@ export const dom = {
   fabBackdrop:          $('fab-backdrop'),
   fabMenu:              $('fab-menu'),
   fabBtnUpload:         $('fab-btn-upload'),
+  fabBtnUploadFolder:   $('fab-btn-upload-folder'),
   fabBtnMkdir:          $('fab-btn-mkdir'),
 
   rowSheetBackdrop:     $('row-sheet-backdrop'),
@@ -236,8 +244,19 @@ export const dom = {
   btnCopyShareUrl:    $('btn-copy-share-url'),
   shareOpenLink:      $('share-open-link'),
   shareExpiryText:    $('share-expiry-text'),
+  btnOpenShareManagerFromModal: $('btn-open-share-manager-from-modal'),
   btnShareClose:      $('btn-share-close'),
   btnShareDone:       $('btn-share-done'),
+
+  shareManagerModal:        $('share-manager-modal'),
+  shareManagerSummary:      $('share-manager-summary'),
+  shareManagerStatus:       $('share-manager-status'),
+  shareManagerError:        $('share-manager-error'),
+  shareManagerList:         $('share-manager-list'),
+  btnShareManagerRefresh:   $('btn-share-manager-refresh'),
+  btnShareManagerCleanup:   $('btn-share-manager-cleanup'),
+  btnShareManagerClose:     $('btn-share-manager-close'),
+  btnShareManagerDone:      $('btn-share-manager-done'),
 
   toastContainer:     $('toast-container'),
 };
@@ -254,6 +273,7 @@ export function syncBodyScrollLock() {
   const anyOverlayOpen =
     isModalVisible(dom.previewModal) ||
     isModalVisible(dom.shareModal) ||
+    isModalVisible(dom.shareManagerModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||
     isModalVisible(dom.renameModal) ||
