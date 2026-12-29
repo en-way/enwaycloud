@@ -4120,3 +4120,158 @@ body.has-selection .fab-add {
     border-top: 1px solid var(--border-subtle);
   }
 }
+
+/* ─── PR #11 D1 空间管理扩展样式 ────────────────────────────────────────────── */
+.sidebar-tools-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sidebar-tool-btn {
+  width: 100%;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.file-star-dot {
+  color: #f59e0b;
+  font-size: 12px;
+  margin-left: 3px;
+  vertical-align: middle;
+}
+
+.row-action-btn.is-starred {
+  color: #f59e0b;
+}
+
+.share-lock-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(0, 122, 255, 0.10);
+  color: var(--accent);
+}
+
+.share-passcode-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-passcode-input {
+  flex: 1;
+  min-width: 0;
+  letter-spacing: 0.08em;
+}
+
+/* ─── 操作审计日志 Modal ─────────────────────────────────────────────────────── */
+.audit-modal-box {
+  max-width: 660px;
+  width: min(660px, 94vw);
+  max-height: 86dvh;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+
+.audit-list {
+  flex: 1;
+  min-height: 180px;
+  max-height: 54dvh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-right: 2px;
+  margin-bottom: 14px;
+}
+
+.audit-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.audit-row.is-danger .audit-action-pill {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+.audit-action-pill {
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(0, 122, 255, 0.10);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.audit-row-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.audit-row-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.audit-target {
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.audit-detail {
+  color: var(--text-secondary);
+}
+
+.audit-row-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.note-modal-box {
+  max-width: 440px;
+  width: min(440px, 92vw);
+  text-align: left;
+}
+
+.note-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 92px;
+  font-family: inherit;
+  line-height: 1.5;
+  padding: 10px 12px;
+}
+
+@media (max-width: 640px) {
+  #audit-modal {
+    align-items: flex-end;
+    padding: 0;
+  }
+
+  .audit-modal-box {
+    width: 100%;
+    max-width: none;
+    max-height: 88dvh;
+    border-radius: 22px 22px 0 0;
+    padding: 18px 14px calc(16px + env(safe-area-inset-bottom));
+  }
+}

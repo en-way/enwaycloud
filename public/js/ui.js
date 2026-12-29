@@ -15,10 +15,10 @@ import {
   renderSvgIcon,
   renderFileBadge,
   hasFullVirtualTree,
-} from './config.js?v=20261229_01';
-import { state, dom, syncBodyScrollLock } from './state.js?v=20261229_01';
-import { buildMediaUrl } from './api.js?v=20261229_01';
-import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261229_01';
+} from './config.js?v=20261229_02';
+import { state, dom, syncBodyScrollLock } from './state.js?v=20261229_02';
+import { buildMediaUrl } from './api.js?v=20261229_02';
+import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261229_02';
 
 export function formatFolderMeta(stats) {
   if (!stats) {
@@ -52,6 +52,7 @@ export function formatFolderMeta(stats) {
 
 const TYPE_FILTER_LABELS = {
   all:     '全部文件',
+  starred: '我的收藏',
   image:   '图片',
   video:   '视频',
   doc:     '文档',
@@ -67,6 +68,9 @@ const SORT_LABELS = {
 const ROW_ACTION_ICONS = {
   preview: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
   download: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`,
+  star: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+  starFilled: `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+  note: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>`,
   share: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`,
   rename: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>`,
   move: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><polyline points="12 11 15 14 12 17"/><line x1="9" x2="15" y1="14" y2="14"/></svg>`,
@@ -567,8 +571,34 @@ export function renderBreadcrumb(prefix) {
 // ─── 视图数据过滤与排序 ────────────────────────────────────────────────────────
 function getDisplayedItems() {
   const query = (state.searchQuery || '').trim();
-  const hasType = state.typeFilter !== 'all' && Array.isArray(state.allObjects);
+  const isStarredView = state.typeFilter === 'starred';
+  const hasType = !isStarredView && state.typeFilter !== 'all' && Array.isArray(state.allObjects);
   const canGlobalSearch = hasFullVirtualTree(state);
+
+  if (isStarredView) {
+    const metaMap = state.fileMeta instanceof Map ? state.fileMeta : new Map();
+    const byKey = new Map();
+    for (const obj of (state.allObjects || [])) {
+      if (obj?.key && !obj.key.endsWith('/')) byKey.set(obj.key, obj);
+    }
+    for (const f of (state.files || [])) {
+      if (f?.key && !f.key.endsWith('/')) byKey.set(f.key, f);
+    }
+    let starredFiles = [];
+    for (const [k, m] of metaMap.entries()) {
+      if (!m?.starred) continue;
+      starredFiles.push(byKey.get(k) || { key: k, size: 0, uploaded: m.updatedAt || null });
+    }
+    if (query) {
+      starredFiles = filterObjectsByQuery(starredFiles, query);
+    }
+    return {
+      folders: [],
+      files: starredFiles,
+      isFiltered: true,
+      searchScope: 'all',
+    };
+  }
 
   if (!query && !hasType) {
     return {
@@ -776,6 +806,7 @@ export function renderFileList() {
   const query = (state.searchQuery || '').trim();
 
   renderTypeNav();
+  dom.btnFilterStarred?.classList?.toggle('active', state.typeFilter === 'starred');
   renderSidebarTree();
   updateTopbarTitle();
   updateStorageUI();
@@ -834,12 +865,14 @@ export function renderFileList() {
   updateSelectionUI();
 }
 
-function buildRowActionsHtml(isFolder) {
+function buildRowActionsHtml(isFolder, isStarred = false) {
   return `
     <div class="row-actions-wrap">
       <div class="row-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="preview" title="${isFolder ? '打开文件夹' : '预览'}">${ROW_ACTION_ICONS.preview}</button>
         <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
+        ${isFolder ? '' : `<button type="button" class="row-action-btn ${isStarred ? 'is-starred' : ''}" data-item-action="star" title="${isStarred ? '取消收藏' : '收藏星标'}" aria-label="${isStarred ? '取消收藏' : '收藏星标'}">${isStarred ? ROW_ACTION_ICONS.starFilled : ROW_ACTION_ICONS.star}</button>`}
+        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="note" title="编辑备注" aria-label="编辑备注">${ROW_ACTION_ICONS.note}</button>`}
         ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
@@ -899,15 +932,20 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
     const name = getFileName(file.key);
     const type = getFileType(file.key);
     const isSelected = state.selectedKeys.has(file.key);
+    const fMeta = state.fileMeta instanceof Map ? state.fileMeta.get(file.key) : null;
+    const isStarred = Boolean(fMeta?.starred);
+    const noteText = fMeta?.note || '';
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
     const formattedSize = formatSize(file.size);
     const formattedDate = formatDate(file.uploaded);
     const lastSlash = file.key.lastIndexOf('/');
     const parentDir = lastSlash >= 0 ? file.key.slice(0, lastSlash + 1) : '';
-    const subLine = isFiltered && parentDir
-      ? `${escapeHtml(parentDir)} · ${formattedSize} · ${formattedDate}`
-      : `${formattedSize} · ${formattedDate}`;
+    const subParts = [];
+    if (isFiltered && parentDir) subParts.push(escapeHtml(parentDir));
+    subParts.push(formattedSize, formattedDate);
+    if (noteText) subParts.push(`备注：${escapeHtml(noteText)}`);
+    const subLine = subParts.join(' · ');
 
     const tr = document.createElement('tr');
     tr.dataset.key = file.key;
@@ -926,14 +964,14 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
         <div class="file-name-cell">
           ${renderFileBadge(type, 'md')}
           <div class="file-name-info">
-            <span class="file-name-text" title="${escapeHtml(file.key)}">${escapeHtml(name)}</span>
+            <span class="file-name-text" title="${escapeHtml(file.key)}">${escapeHtml(name)}${isStarred ? ' <span class="file-star-dot" title="已收藏">★</span>' : ''}</span>
             <span class="file-meta-sub">${subLine}</span>
           </div>
         </div>
       </td>
       <td class="col-size">${formattedSize}</td>
       <td class="col-date">${formattedDate}</td>
-      <td class="col-actions">${buildRowActionsHtml(false)}</td>`;
+      <td class="col-actions">${buildRowActionsHtml(false, isStarred)}</td>`;
 
     frag.appendChild(tr);
   });
@@ -955,11 +993,12 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
   });
 }
 
-function buildGridActionsHtml(isFolder) {
+function buildGridActionsHtml(isFolder, isStarred = false) {
   return `
     <div class="grid-card-actions">
       <div class="grid-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
+        ${isFolder ? '' : `<button type="button" class="row-action-btn ${isStarred ? 'is-starred' : ''}" data-item-action="star" title="${isStarred ? '取消收藏' : '收藏星标'}" aria-label="${isStarred ? '取消收藏' : '收藏星标'}">${isStarred ? ROW_ACTION_ICONS.starFilled : ROW_ACTION_ICONS.star}</button>`}
         ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
@@ -1014,6 +1053,8 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
     const name = getFileName(file.key);
     const type = getFileType(file.key);
     const isSelected = state.selectedKeys.has(file.key);
+    const fMeta = state.fileMeta instanceof Map ? state.fileMeta.get(file.key) : null;
+    const isStarred = Boolean(fMeta?.starred);
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
     const showThumb = isThumbnailSupported(file.key, file.size);
@@ -1052,11 +1093,11 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
 
     item.innerHTML = `
       <input type="checkbox" class="custom-checkbox grid-item-checkbox item-checkbox" data-key="${escapeHtml(file.key)}" ${isSelected ? 'checked' : ''} aria-label="选择文件" />
-      ${buildGridActionsHtml(false)}
+      ${buildGridActionsHtml(false, isStarred)}
       <div class="grid-media-box">
         ${mediaHtml}
       </div>
-      <span class="grid-item-name" title="${escapeHtml(file.key)}">${escapeHtml(name)}</span>
+      <span class="grid-item-name" title="${escapeHtml(file.key)}">${escapeHtml(name)}${isStarred ? ' <span class="file-star-dot" title="已收藏">★</span>' : ''}</span>
       <span class="grid-item-sub">${subText}</span>`;
 
     frag.appendChild(item);

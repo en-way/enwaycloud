@@ -98,27 +98,29 @@ function makeMemoryD1() {
             const all = Array.from(rows.values());
             let revoked_count = 0;
             let expired_count = 0;
+            let exhausted_count = 0;
             let active_count = 0;
             for (const r of all) {
               if (r.revoked_at !== null && r.revoked_at !== undefined) revoked_count++;
               else if (Number(r.expires_at) <= nowSec) expired_count++;
+              else if (r.max_downloads !== null && r.max_downloads !== undefined && Number(r.download_count ?? 0) >= Number(r.max_downloads)) exhausted_count++;
               else active_count++;
             }
-            return { total_count: all.length, revoked_count, expired_count, active_count };
+            return { total_count: all.length, revoked_count, expired_count, exhausted_count, active_count };
           }
-          if (norm.startsWith('SELECT id, object_key, etag, expires_at, revoked_at FROM share_links WHERE id = ?')) {
+          if (norm.startsWith('SELECT id, object_key, etag,') && norm.includes('WHERE id = ?')) {
             const row = rows.get(bound[0]);
             return row ? { ...row } : null;
           }
-          if (norm.startsWith('SELECT id, revoked_at FROM share_links WHERE id = ?')) {
+          if (norm.startsWith('SELECT id, revoked_at') && norm.includes('WHERE id = ?')) {
             const row = rows.get(bound[0]);
-            return row ? { id: row.id, revoked_at: row.revoked_at } : null;
+            return row ? { id: row.id, revoked_at: row.revoked_at, revoke_reason: row.revoke_reason || null } : null;
           }
           throw new Error(`Unsupported D1 first() SQL: ${norm}`);
         },
         async run() {
           if (norm.startsWith('INSERT INTO share_links')) {
-            const [id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at] = bound;
+            const [id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at, max_downloads = null, passcode_hash = null, passcode_salt = null] = bound;
             rows.set(id, {
               id,
               token,
@@ -131,23 +133,29 @@ function makeMemoryD1() {
               revoked_at: null,
               download_count: 0,
               last_downloaded_at: null,
+              max_downloads,
+              passcode_hash,
+              passcode_salt,
+              revoke_reason: null,
             });
             return { success: true, meta: { changes: 1 } };
           }
-          if (norm.startsWith('UPDATE share_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL')) {
+          if (norm.startsWith('UPDATE share_links SET revoked_at = ?') && norm.includes('WHERE id = ? AND revoked_at IS NULL')) {
             const [revokedAt, id] = bound;
             const row = rows.get(id);
             if (!row || (row.revoked_at !== null && row.revoked_at !== undefined)) {
               return { success: true, meta: { changes: 0 } };
             }
             row.revoked_at = revokedAt;
+            row.revoke_reason = 'manual';
             return { success: true, meta: { changes: 1 } };
           }
           if (norm.startsWith('DELETE FROM share_links WHERE revoked_at IS NOT NULL OR expires_at <= ?')) {
             const nowSec = Number(bound[0]);
             let changes = 0;
             for (const [id, row] of Array.from(rows.entries())) {
-              if ((row.revoked_at !== null && row.revoked_at !== undefined) || Number(row.expires_at) <= nowSec) {
+              const exhausted = row.max_downloads !== null && row.max_downloads !== undefined && Number(row.download_count ?? 0) >= Number(row.max_downloads);
+              if ((row.revoked_at !== null && row.revoked_at !== undefined) || Number(row.expires_at) <= nowSec || exhausted) {
                 rows.delete(id);
                 changes++;
               }
@@ -161,8 +169,16 @@ function makeMemoryD1() {
             const [lastDl, id] = bound;
             const row = rows.get(id);
             if (!row) return { success: true, meta: { changes: 0 } };
+            if (norm.includes('download_count < max_downloads')) {
+              if (row.revoked_at !== null || Number(row.expires_at) <= Number(bound[2]) || Number(row.download_count ?? 0) >= Number(row.max_downloads)) {
+                return { success: true, meta: { changes: 0 } };
+              }
+            }
             row.download_count = Number(row.download_count ?? 0) + 1;
             row.last_downloaded_at = lastDl;
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT INTO audit_logs') || norm.startsWith('DELETE FROM audit_logs')) {
             return { success: true, meta: { changes: 1 } };
           }
           throw new Error(`Unsupported D1 run() SQL: ${norm}`);

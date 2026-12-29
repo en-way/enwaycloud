@@ -1,13 +1,12 @@
 /**
  * functions/api/share.js
  * 单文件分享链接管理接口（Cloudflare D1 share_links + HMAC-SHA256 v2 令牌）
+ * 支持最大下载次数（如 1 次阅后即焚 / 5 次 / 10 次）、可选提取码（4–6 位盐值 HMAC 哈希）与撤销原因追踪
  *
- * GET    /api/share                   → 获取最近 200 条分享记录与状态统计
+ * GET    /api/share                   → 获取最近 200 条分享记录与全局状态统计
  * POST   /api/share                   → 签发 v2 令牌并写入 D1 share_links
- * DELETE /api/share?id=<id>           → 撤销单条分享链接（保留记录供统计与清理）
- * DELETE /api/share?action=cleanup    → 一键清理已撤销或已过期的记录
- *
- * 注：位于 /api/* 下，受 _middleware.js 登录会话 Cookie 与同源 CSRF 校验保护
+ * DELETE /api/share?id=<id>           → 撤销单条分享链接（标记 revoke_reason='manual'）
+ * DELETE /api/share?action=cleanup    → 一键清理已撤销、已过期或已达次数上限的记录
  */
 
 import {
@@ -15,15 +14,18 @@ import {
   jsonResponse,
   logStructured,
   signShareToken,
+  hashSharePasscode,
   readTextWithLimit,
   formatQuotedEtag,
   SHARE_ID_RE,
   SHARE_DEFAULT_TTL_SECONDS,
   SHARE_MAX_TTL_SECONDS,
 } from './_utils.js';
+import { SHARE_PASSCODE_RE, recordAuditLog } from './_d1.js';
 
-const MAX_JSON_BODY_BYTES = 16 * 1024; // 16 KB
+const MAX_JSON_BODY_BYTES = 16 * 1024;
 const MIN_TTL_SECONDS = 60;
+const MAX_DOWNLOAD_LIMIT = 1000;
 const LIST_LIMIT = 200;
 
 function toIsoFromSec(sec) {
@@ -33,9 +35,18 @@ function toIsoFromSec(sec) {
   return new Date(num * 1000).toISOString();
 }
 
+function randomSaltHex(byteLen = 16) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(byteLen)))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 function computeShareStatus(row, nowSec) {
   if (row.revoked_at !== null && row.revoked_at !== undefined) return 'revoked';
   if (Number(row.expires_at) <= nowSec) return 'expired';
+  if (row.max_downloads !== null && row.max_downloads !== undefined && Number(row.download_count ?? 0) >= Number(row.max_downloads)) {
+    return 'exhausted';
+  }
   return 'active';
 }
 
@@ -43,20 +54,19 @@ async function handleListShares(request, env, requestId) {
   const nowSec = Math.floor(Date.now() / 1000);
   const origin = new URL(request.url).origin;
   try {
-    const listStmt = env.DB.prepare(
-      `SELECT id, token, object_key, file_size, ttl_seconds, created_at, expires_at, revoked_at, download_count, last_downloaded_at
+    const rowsRes = await env.DB.prepare(
+      `SELECT id, token, object_key, file_size, ttl_seconds, created_at, expires_at, revoked_at,
+              download_count, last_downloaded_at, max_downloads, passcode_hash, revoke_reason
        FROM share_links
        ORDER BY created_at DESC
        LIMIT ?`
-    ).bind(LIST_LIMIT);
-
-    const rowsRes = await listStmt.all();
+    ).bind(LIST_LIMIT).all();
     const rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
 
-    // 用单独的聚合查询避免超过 200 条时角标与总计失真
     let activeCount = 0;
     let expiredCount = 0;
     let revokedCount = 0;
+    let exhaustedCount = 0;
     let totalCount = rows.length;
 
     const shares = rows.map((row) => {
@@ -70,7 +80,10 @@ async function handleListShares(request, env, requestId) {
         createdAt: toIsoFromSec(row.created_at),
         expiresAt: toIsoFromSec(row.expires_at),
         revokedAt: toIsoFromSec(row.revoked_at),
+        revokeReason: row.revoke_reason || null,
         downloadCount: Number(row.download_count ?? 0),
+        maxDownloads: (row.max_downloads !== null && row.max_downloads !== undefined) ? Number(row.max_downloads) : null,
+        hasPasscode: Boolean(row.passcode_hash),
         lastDownloadedAt: toIsoFromSec(row.last_downloaded_at),
         status,
         sharePath,
@@ -84,19 +97,22 @@ async function handleListShares(request, env, requestId) {
            COUNT(*) AS total_count,
            SUM(CASE WHEN revoked_at IS NOT NULL THEN 1 ELSE 0 END) AS revoked_count,
            SUM(CASE WHEN revoked_at IS NULL AND expires_at <= ? THEN 1 ELSE 0 END) AS expired_count,
-           SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? THEN 1 ELSE 0 END) AS active_count
+           SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? AND max_downloads IS NOT NULL AND download_count >= max_downloads THEN 1 ELSE 0 END) AS exhausted_count,
+           SUM(CASE WHEN revoked_at IS NULL AND expires_at > ? AND (max_downloads IS NULL OR download_count < max_downloads) THEN 1 ELSE 0 END) AS active_count
          FROM share_links`
-      ).bind(nowSec, nowSec).first();
+      ).bind(nowSec, nowSec, nowSec).first();
       if (statsRow) {
         totalCount = Number(statsRow.total_count ?? 0);
         revokedCount = Number(statsRow.revoked_count ?? 0);
         expiredCount = Number(statsRow.expired_count ?? 0);
+        exhaustedCount = Number(statsRow.exhausted_count ?? 0);
         activeCount = Number(statsRow.active_count ?? 0);
       }
     } catch (_) {
       for (const s of shares) {
         if (s.status === 'active') activeCount += 1;
         else if (s.status === 'expired') expiredCount += 1;
+        else if (s.status === 'exhausted') exhaustedCount += 1;
         else revokedCount += 1;
       }
     }
@@ -106,6 +122,7 @@ async function handleListShares(request, env, requestId) {
       activeCount,
       expiredCount,
       revokedCount,
+      exhaustedCount,
       totalCount,
     });
   } catch (err) {
@@ -117,7 +134,7 @@ async function handleListShares(request, env, requestId) {
   }
 }
 
-async function handleCreateShare(request, env, requestId) {
+async function handleCreateShare(context, request, env, requestId) {
   if (!env.R2_BUCKET) {
     return jsonResponse({ error: 'R2_BUCKET 绑定未配置' }, 500);
   }
@@ -172,6 +189,30 @@ async function handleCreateShare(request, env, requestId) {
     ttlSeconds = body.ttlSeconds;
   }
 
+  let maxDownloads = null;
+  if (body.maxDownloads !== undefined && body.maxDownloads !== null && body.maxDownloads !== '') {
+    if (
+      typeof body.maxDownloads !== 'number'
+      || !Number.isInteger(body.maxDownloads)
+      || body.maxDownloads < 1
+      || body.maxDownloads > MAX_DOWNLOAD_LIMIT
+    ) {
+      return jsonResponse({ error: `下载次数上限须为 1–${MAX_DOWNLOAD_LIMIT} 之间的整数` }, 400);
+    }
+    maxDownloads = body.maxDownloads;
+  }
+
+  let passcodeHash = null;
+  let passcodeSalt = null;
+  if (body.passcode !== undefined && body.passcode !== null && String(body.passcode).trim() !== '') {
+    const rawCode = String(body.passcode).trim();
+    if (!SHARE_PASSCODE_RE.test(rawCode)) {
+      return jsonResponse({ error: '提取码须为 4–6 位字母或数字' }, 400);
+    }
+    passcodeSalt = randomSaltHex(16);
+    passcodeHash = await hashSharePasscode(rawCode, passcodeSalt, env);
+  }
+
   try {
     const obj = await env.R2_BUCKET.head(key);
     if (!obj) {
@@ -189,9 +230,10 @@ async function handleCreateShare(request, env, requestId) {
 
     await env.DB.prepare(
       `INSERT INTO share_links
-         (id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at, revoked_at, download_count, last_downloaded_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL)`
-    ).bind(id, token, key, etag, size, ttlSeconds, createdAt, exp).run();
+         (id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at,
+          revoked_at, download_count, last_downloaded_at, max_downloads, passcode_hash, passcode_salt, revoke_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?, ?, NULL)`
+    ).bind(id, token, key, etag, size, ttlSeconds, createdAt, exp, maxDownloads, passcodeHash, passcodeSalt).run();
 
     const origin = new URL(request.url).origin;
     const sharePath = `/s/${token}`;
@@ -202,6 +244,13 @@ async function handleCreateShare(request, env, requestId) {
       key,
       ttlSeconds,
       exp,
+      maxDownloads,
+      hasPasscode: Boolean(passcodeHash),
+    });
+    recordAuditLog(context, env, request, {
+      action: 'share.created',
+      targetKey: key,
+      detail: `有效期 ${Math.round(ttlSeconds / 3600)}h${maxDownloads ? ` · 限 ${maxDownloads} 次` : ''}${passcodeHash ? ' · 提取码' : ''}`,
     });
 
     return jsonResponse({
@@ -216,6 +265,8 @@ async function handleCreateShare(request, env, requestId) {
       sharePath,
       shareUrl: `${origin}${sharePath}`,
       downloadCount: 0,
+      maxDownloads,
+      hasPasscode: Boolean(passcodeHash),
       status: 'active',
     });
   } catch (err) {
@@ -231,7 +282,7 @@ async function handleCreateShare(request, env, requestId) {
   }
 }
 
-async function handleDeleteShare(request, env, requestId) {
+async function handleDeleteShare(context, request, env, requestId) {
   const url = new URL(request.url);
   const action = (url.searchParams.get('action') || '').trim();
   const id = (url.searchParams.get('id') || '').trim();
@@ -240,10 +291,17 @@ async function handleDeleteShare(request, env, requestId) {
   if (action === 'cleanup') {
     try {
       const res = await env.DB.prepare(
-        'DELETE FROM share_links WHERE revoked_at IS NOT NULL OR expires_at <= ?'
+        `DELETE FROM share_links
+         WHERE revoked_at IS NOT NULL
+            OR expires_at <= ?
+            OR (max_downloads IS NOT NULL AND download_count >= max_downloads)`
       ).bind(nowSec).run();
       const deletedCount = Number(res?.meta?.changes ?? 0);
       logStructured('log', 'share.cleaned_up', { requestId, deletedCount });
+      recordAuditLog(context, env, request, {
+        action: 'share.cleanup',
+        detail: `清理失效记录 ${deletedCount} 条`,
+      });
       return jsonResponse({ success: true, deletedCount });
     } catch (err) {
       logStructured('error', 'share.cleanup_failed', {
@@ -263,13 +321,13 @@ async function handleDeleteShare(request, env, requestId) {
 
   try {
     const res = await env.DB.prepare(
-      'UPDATE share_links SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'
+      "UPDATE share_links SET revoked_at = ?, revoke_reason = 'manual' WHERE id = ? AND revoked_at IS NULL"
     ).bind(nowSec, id).run();
 
     const changed = Number(res?.meta?.changes ?? 0);
     if (changed === 0) {
       const existing = await env.DB.prepare(
-        'SELECT id, revoked_at FROM share_links WHERE id = ?'
+        'SELECT id, revoked_at, revoke_reason FROM share_links WHERE id = ?'
       ).bind(id).first();
       if (!existing) {
         return jsonResponse({ error: '分享记录不存在' }, 404);
@@ -278,15 +336,21 @@ async function handleDeleteShare(request, env, requestId) {
         success: true,
         id,
         revokedAt: toIsoFromSec(existing.revoked_at),
+        revokeReason: existing.revoke_reason || 'manual',
         alreadyRevoked: true,
       });
     }
 
     logStructured('log', 'share.revoked', { requestId, id });
+    recordAuditLog(context, env, request, {
+      action: 'share.revoked',
+      detail: `手动撤销链接 ${id.slice(0, 8)}`,
+    });
     return jsonResponse({
       success: true,
       id,
       revokedAt: toIsoFromSec(nowSec),
+      revokeReason: 'manual',
     });
   } catch (err) {
     logStructured('error', 'share.revoke_failed', {
@@ -324,7 +388,7 @@ export async function onRequest(context) {
     return handleListShares(request, env, requestId);
   }
   if (method === 'POST') {
-    return handleCreateShare(request, env, requestId);
+    return handleCreateShare(context, request, env, requestId);
   }
-  return handleDeleteShare(request, env, requestId);
+  return handleDeleteShare(context, request, env, requestId);
 }

@@ -45,6 +45,7 @@ import {
   handleBatchDelete,
   handleMove,
 } from './_file/batch.js';
+import { upsertIndexedObject, revokeSharesByKeys, recordAuditLog } from './_d1.js';
 
 export { MIME_MAP, inferContentType };
 
@@ -329,6 +330,25 @@ async function handlePut(request, env, context) {
       httpMetadata: { contentType },
     });
     purgeEdgeCache(context, request.url, key);
+    if (env.DB) {
+      const size = Number(putObj?.size ?? (Number.isFinite(contentLength) ? contentLength : 0));
+      await Promise.all([
+        upsertIndexedObject(env.DB, {
+          key,
+          size,
+          etag: putObj?.etag || null,
+          contentType,
+          uploadedAt: putObj?.uploaded || new Date(),
+          isDir: false,
+        }).catch(() => {}),
+        revokeSharesByKeys(env.DB, [key], 'overwritten').catch(() => {}),
+      ]);
+      recordAuditLog(context, env, request, {
+        action: 'file.upload',
+        targetKey: key,
+        detail: `${size} B`,
+      });
+    }
     return jsonResponse({ success: true, key, etag: putObj?.etag || null, message: '上传成功' });
   } catch (err) {
     logStructured('error', 'file.put_failed', {
@@ -358,6 +378,19 @@ async function handleMkdir(request, env, context) {
       httpMetadata: { contentType: 'application/x-directory' },
     });
     purgeEdgeCache(context, request.url, key);
+    if (env.DB) {
+      await upsertIndexedObject(env.DB, {
+        key,
+        size: 0,
+        contentType: 'application/x-directory',
+        uploadedAt: new Date(),
+        isDir: true,
+      }).catch(() => {});
+      recordAuditLog(context, env, request, {
+        action: 'folder.mkdir',
+        targetKey: key,
+      });
+    }
     return jsonResponse({ success: true, key, message: '文件夹创建成功' });
   } catch (err) {
     logStructured('error', 'file.mkdir_failed', {

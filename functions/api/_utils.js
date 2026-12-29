@@ -480,14 +480,36 @@ export async function verifyShareToken(token, env) {
 }
 
 /**
- * 签发带过期时间的 HMAC-SHA256 会话令牌
+ * 使用独立分享域密钥与每链接随机盐计算提取码 HMAC-SHA256 摘要（<0.1ms CPU，适配 Workers Free 10ms 限制）
+ * @param {string} passcode
+ * @param {string} saltHex
  * @param {object} env
- * @param {number} ttlSeconds
  * @returns {Promise<string>}
  */
-export async function signSessionToken(env, ttlSeconds = DEFAULT_SESSION_TTL) {
+export async function hashSharePasscode(passcode, saltHex, env) {
+  const hmacKey = await getShareHmacKey(env);
+  const sig = await crypto.subtle.sign(
+    'HMAC',
+    hmacKey,
+    encoder.encode(`passcode-v1:${saltHex}:${passcode}`)
+  );
+  return Array.from(new Uint8Array(sig))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * 签发带过期时间、随机 jti 与 session_version 的 HMAC-SHA256 v2 会话令牌
+ * @param {object} env
+ * @param {number} ttlSeconds
+ * @param {number} sessionVersion
+ * @returns {Promise<string>}
+ */
+export async function signSessionToken(env, ttlSeconds = DEFAULT_SESSION_TTL, sessionVersion = 1) {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const payload = JSON.stringify({ exp, v: 1 });
+  const jti = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+  const ver = Number.isInteger(sessionVersion) && sessionVersion >= 1 ? sessionVersion : 1;
+  const payload = JSON.stringify({ v: 2, p: 'session', j: jti, ver, exp });
   const payloadB64 = toBase64Url(encoder.encode(payload));
   const key = await getHmacKey(env);
   const sigBuffer = await crypto.subtle.sign('HMAC', key, encoder.encode(payloadB64));
@@ -496,15 +518,15 @@ export async function signSessionToken(env, ttlSeconds = DEFAULT_SESSION_TTL) {
 }
 
 /**
- * 校验 HMAC-SHA256 会话令牌
+ * 校验 HMAC-SHA256 v2 会话令牌并返回结构化载荷（供 _middleware.js 与 DELETE /api/auth 做 D1 撤销校验）
  * @param {string} token
  * @param {object} env
- * @returns {Promise<boolean>}
+ * @returns {Promise<{ ok: true, jti: string, ver: number, exp: number } | { ok: false }>}
  */
-export async function verifySessionToken(token, env) {
-  if (!token || typeof token !== 'string' || token.length > 512) return false;
+export async function verifySessionTokenDetails(token, env) {
+  if (!token || typeof token !== 'string' || token.length > 512) return { ok: false };
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
+  if (parts.length !== 2) return { ok: false };
   const [payloadB64, sigB64] = parts;
   if (
     !payloadB64
@@ -513,37 +535,53 @@ export async function verifySessionToken(token, env) {
     || !BASE64URL_RE.test(sigB64)
     || sigB64.length !== 43
   ) {
-    return false;
+    return { ok: false };
   }
 
   try {
     const key = await getHmacKey(env);
     const sigBytes = fromBase64Url(sigB64);
-    if (sigBytes.length !== 32 || toBase64Url(sigBytes) !== sigB64) return false;
+    if (sigBytes.length !== 32 || toBase64Url(sigBytes) !== sigB64) return { ok: false };
     const valid = await crypto.subtle.verify(
       'HMAC',
       key,
       sigBytes,
       encoder.encode(payloadB64)
     );
-    if (!valid) return false;
+    if (!valid) return { ok: false };
 
     const payloadBytes = fromBase64Url(payloadB64);
-    if (toBase64Url(payloadBytes) !== payloadB64) return false;
+    if (toBase64Url(payloadBytes) !== payloadB64) return { ok: false };
     const payload = JSON.parse(decoder.decode(payloadBytes));
     if (
       !payload
-      || payload.v !== 1
+      || payload.v !== 2
+      || payload.p !== 'session'
+      || typeof payload.j !== 'string'
+      || !SHARE_ID_RE.test(payload.j)
+      || !Number.isInteger(payload.ver)
+      || payload.ver < 1
       || typeof payload.exp !== 'number'
       || !Number.isFinite(payload.exp)
-      || payload.p === 'share'
     ) {
-      return false;
+      return { ok: false };
     }
-    return payload.exp > Math.floor(Date.now() / 1000);
+    if (payload.exp <= Math.floor(Date.now() / 1000)) return { ok: false };
+    return { ok: true, jti: payload.j, ver: payload.ver, exp: payload.exp };
   } catch (_) {
-    return false;
+    return { ok: false };
   }
+}
+
+/**
+ * 校验 HMAC-SHA256 v2 会话令牌（布尔快捷封装）
+ * @param {string} token
+ * @param {object} env
+ * @returns {Promise<boolean>}
+ */
+export async function verifySessionToken(token, env) {
+  const details = await verifySessionTokenDetails(token, env);
+  return details.ok;
 }
 
 /**

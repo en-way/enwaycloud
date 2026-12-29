@@ -3,7 +3,7 @@
  * ZIP/DOCX 流式防炸弹解压与 DOCX Shadow DOM XSS 净化工具
  */
 
-import { formatSize } from '../config.js?v=20261229_01';
+import { formatSize } from '../config.js?v=20261229_02';
 
 export const MAX_ZIP_EXTRACT_BYTES = 100 * 1024 * 1024; // 单文件本地解压上限 100 MB，防 ZIP 炸弹导致 OOM
 const MAX_DOCX_XML_FILES = 200;

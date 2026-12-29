@@ -10,14 +10,14 @@ import {
   getFileType,
   renderFileBadge,
   escapeHtml,
-} from '../config.js?v=20261229_01';
+} from '../config.js?v=20261229_02';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20261229_01';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_01';
+} from '../state.js?v=20261229_02';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_02';
 
 let shareManagerHandlers = {
   onBeforeOpen: () => {},
@@ -31,10 +31,18 @@ let shareItems = [];
 let activeCount = 0;
 let expiredCount = 0;
 let revokedCount = 0;
+let exhaustedCount = 0;
 let totalCount = 0;
 let listRequestSeq = 0;
 let badgeRequestSeq = 0;
 let isCleaningUp = false;
+
+const REVOKE_REASON_LABELS = {
+  manual: '手动撤销',
+  deleted: '文件已删除',
+  overwritten: '文件已覆盖',
+  moved: '文件已移动',
+};
 
 export function validateSameOriginShareUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) return '';
@@ -119,6 +127,9 @@ function getStatusMeta(status) {
   if (status === 'expired') {
     return { label: '已过期', className: 'is-expired' };
   }
+  if (status === 'exhausted') {
+    return { label: '已达上限', className: 'is-expired' };
+  }
   return { label: '有效中', className: 'is-active' };
 }
 
@@ -141,10 +152,10 @@ export function adjustShareActiveBadge(delta) {
 
 function syncManagerSummary() {
   if (dom.shareManagerSummary) {
-    const staleCount = expiredCount + revokedCount;
+    const staleCount = expiredCount + revokedCount + exhaustedCount;
     dom.shareManagerSummary.innerHTML =
       `<span class="share-stat-pill is-active">有效 <strong>${activeCount}</strong></span>` +
-      `<span class="share-stat-pill is-expired">已过期 <strong>${expiredCount}</strong></span>` +
+      `<span class="share-stat-pill is-expired">失效/达上限 <strong>${expiredCount + exhaustedCount}</strong></span>` +
       `<span class="share-stat-pill is-revoked">已撤销 <strong>${revokedCount}</strong></span>` +
       (totalCount > shareItems.length
         ? `<span class="share-stat-note">共 ${totalCount} 条（显示最新 ${shareItems.length} 条）</span>`
@@ -162,8 +173,13 @@ export function buildShareManagerRowHtml(item) {
   const isActive = item.status === 'active';
   const safeUrl = isActive ? validateSameOriginShareUrl(item.shareUrl) : '';
   const dlCount = Number(item.downloadCount ?? 0);
+  const maxDl = (item.maxDownloads !== null && item.maxDownloads !== undefined) ? Number(item.maxDownloads) : null;
+  const dlLabel = maxDl !== null ? `下载 ${dlCount}/${maxDl} 次` : `下载 ${dlCount} 次`;
   const expiryText = formatShareTimeLocal(item.expiresAt);
   const lastDlText = item.lastDownloadedAt ? formatShareTimeLocal(item.lastDownloadedAt) : '';
+  const revokeLabel = item.status === 'revoked'
+    ? (REVOKE_REASON_LABELS[item.revokeReason] || '已撤销')
+    : (item.status === 'exhausted' ? '已达上限（410）' : '已过期（410）');
 
   return `
     <article class="share-manager-item ${statusMeta.className}" data-share-id="${escapeHtml(item.id)}">
@@ -173,12 +189,13 @@ export function buildShareManagerRowHtml(item) {
           <div class="share-manager-item-title-row">
             <span class="share-manager-file-name" title="${escapeHtml(item.key)}">${escapeHtml(fileName)}</span>
             <span class="share-status-badge ${statusMeta.className}">${escapeHtml(statusMeta.label)}</span>
+            ${item.hasPasscode ? '<span class="share-lock-pill" title="已设置提取码">🔒 提取码</span>' : ''}
           </div>
           <div class="share-manager-item-sub">
             ${dirPath ? `<span class="share-manager-dir" title="${escapeHtml(dirPath)}">${escapeHtml(dirPath)}</span>` : ''}
             <span>${escapeHtml(formatSize(item.size))}</span>
             <span>·</span>
-            <span>下载 ${dlCount} 次</span>
+            <span>${escapeHtml(dlLabel)}</span>
           </div>
           <div class="share-manager-item-times">
             <span>到期 ${escapeHtml(expiryText || '—')}</span>
@@ -192,7 +209,7 @@ export function buildShareManagerRowHtml(item) {
           <a class="btn btn-secondary btn-xs share-manager-open-btn" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">打开 ↗</a>
           <button type="button" class="btn btn-danger-ghost btn-xs" data-share-action="revoke" data-share-id="${escapeHtml(item.id)}">撤销</button>
         ` : `
-          <span class="share-manager-inactive-tip">${item.status === 'revoked' ? '已撤销（410）' : '已过期（410）'}</span>
+          <span class="share-manager-inactive-tip">${escapeHtml(revokeLabel)}</span>
         `}
       </div>
     </article>`;
@@ -259,6 +276,7 @@ export async function loadShareManagerList() {
     activeCount = Number(data.activeCount ?? shareItems.filter(i => i.status === 'active').length);
     expiredCount = Number(data.expiredCount ?? shareItems.filter(i => i.status === 'expired').length);
     revokedCount = Number(data.revokedCount ?? shareItems.filter(i => i.status === 'revoked').length);
+    exhaustedCount = Number(data.exhaustedCount ?? shareItems.filter(i => i.status === 'exhausted').length);
     totalCount = Number(data.totalCount ?? shareItems.length);
     setShareActiveBadge(activeCount);
     renderShareManagerList();
@@ -300,9 +318,11 @@ async function handleRevokeShare(id) {
     const prevStatus = item.status;
     item.status = 'revoked';
     item.revokedAt = data.revokedAt || new Date().toISOString();
+    item.revokeReason = data.revokeReason || 'manual';
     if (!data.alreadyRevoked) {
       if (prevStatus === 'active') activeCount = Math.max(0, activeCount - 1);
       else if (prevStatus === 'expired') expiredCount = Math.max(0, expiredCount - 1);
+      else if (prevStatus === 'exhausted') exhaustedCount = Math.max(0, exhaustedCount - 1);
       revokedCount += 1;
     }
     setShareActiveBadge(activeCount);
@@ -315,12 +335,12 @@ async function handleRevokeShare(id) {
 }
 
 async function handleCleanupShares() {
-  const staleCount = expiredCount + revokedCount;
+  const staleCount = expiredCount + revokedCount + exhaustedCount;
   if (isCleaningUp || staleCount === 0) return;
   const reqEpoch = state.authEpoch;
   const confirmed = await showConfirm(
     '清理失效记录？',
-    `将永久清理 ${staleCount} 条已过期或已撤销的分享记录，不会影响有效链接与云盘原文件。`,
+    `将永久清理 ${staleCount} 条已过期、已达上限或已撤销的分享记录，不会影响有效链接与云盘原文件。`,
     { okText: '立即清理', variant: 'danger' }
   );
   if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
@@ -390,6 +410,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     activeCount = 0;
     expiredCount = 0;
     revokedCount = 0;
+    exhaustedCount = 0;
     totalCount = 0;
     setShareActiveBadge(0);
     if (dom.shareManagerList) dom.shareManagerList.innerHTML = '';

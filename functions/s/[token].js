@@ -2,18 +2,27 @@
  * functions/s/[token].js
  * 公开只读单文件分享直链下载端点（位于 /api/* 外，自行附加严格安全头）
  *
- * GET  /s/<token> → 直链强制下载（attachment + sandbox CSP + Range 206 / If-Range）
- * HEAD /s/<token> → 仅返回下载响应头（支持 Range 探测）
- * 失效/过期/删除/未配置时返回无脚本中文毛玻璃错误提示页（HEAD 仅返回状态头）
+ * GET  /s/<token> → 无提取码直链强制下载；有提取码返回无脚本毛玻璃密码表单页
+ * POST /s/<token> → 校验提取码（全局 D1 限流防爆破）通过后直接下发 attachment 下载流
+ * HEAD /s/<token> → 仅返回下载响应头（有提取码返回 401）
  */
 
 import {
   verifyShareToken,
+  hashSharePasscode,
+  timingSafeEqualStr,
   isExactEtagMatch,
   isIfRangeSatisfied,
   formatQuotedEtag,
+  readTextWithLimit,
   logStructured,
 } from '../api/_utils.js';
+import {
+  hashIpOrRateKey,
+  readRateLimit,
+  incrementRateLimit,
+  clearRateLimit,
+} from '../api/_d1.js';
 import { inferContentType } from '../api/_file/mime.js';
 
 const BASE_SECURITY_HEADERS = {
@@ -27,6 +36,12 @@ const BASE_SECURITY_HEADERS = {
 
 const ERROR_PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+const PASSCODE_PAGE_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'";
+
+const MAX_PASSCODE_FAILURES = 8;
+const PASSCODE_WINDOW_SECONDS = 300;
+const MAX_FORM_BODY_BYTES = 2048;
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -35,6 +50,14 @@ function escapeHtml(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function formatSizeShort(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function buildContentDisposition(fileName) {
@@ -47,7 +70,6 @@ function buildContentDisposition(fileName) {
 function parseByteRange(rangeHeader, totalSize) {
   if (!rangeHeader) return { ok: true, none: true };
   const raw = String(rangeHeader).trim();
-  // RFC 9110 §14.2: 忽略未知 range 单位（如 items=0-5），回退完整 200
   if (!/^bytes=/i.test(raw)) return { ok: true, none: true };
   const match = /^bytes=(\d*)-(\d*)$/i.exec(raw);
   if (!match) return { ok: false };
@@ -70,26 +92,8 @@ function parseByteRange(rangeHeader, totalSize) {
   return { ok: true, none: false, offset: start, length: end - start + 1, end };
 }
 
-function renderErrorPage(status, title, message, isHead = false) {
-  if (isHead) {
-    return new Response(null, {
-      status,
-      headers: {
-        ...BASE_SECURITY_HEADERS,
-        'Content-Type': 'text/html; charset=utf-8',
-        'Content-Security-Policy': ERROR_PAGE_CSP,
-      },
-    });
-  }
-
-  const html = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="robots" content="noindex, nofollow" />
-  <title>${escapeHtml(title)} · R2 云盘</title>
-  <style>
+function sharedCardStyles() {
+  return `
     :root {
       color-scheme: light;
       --bg: #f4f6fa;
@@ -97,6 +101,7 @@ function renderErrorPage(status, title, message, isHead = false) {
       --border: rgba(15, 23, 42, 0.08);
       --text: #111827;
       --sub: #64748b;
+      --accent: #007aff;
       --danger: #dc2626;
       --danger-bg: rgba(220, 38, 38, 0.08);
     }
@@ -118,7 +123,7 @@ function renderErrorPage(status, title, message, isHead = false) {
     .card {
       width: 100%;
       max-width: 420px;
-      padding: 32px 28px 24px;
+      padding: 30px 26px 22px;
       border-radius: 22px;
       background: var(--card);
       border: 1px solid var(--border);
@@ -130,7 +135,7 @@ function renderErrorPage(status, title, message, isHead = false) {
     .badge {
       width: 56px;
       height: 56px;
-      margin: 0 auto 16px;
+      margin: 0 auto 14px;
       border-radius: 16px;
       display: flex;
       align-items: center;
@@ -140,25 +145,68 @@ function renderErrorPage(status, title, message, isHead = false) {
       font-weight: 700;
       font-size: 20px;
     }
-    h1 {
-      margin: 0 0 8px;
-      font-size: 19px;
-      line-height: 1.38;
-      font-weight: 650;
+    .badge.lock {
+      background: rgba(0, 122, 255, 0.10);
+      color: var(--accent);
+      font-size: 22px;
     }
-    .meta {
-      margin: 0 0 20px;
-      font-size: 13.5px;
-      line-height: 1.6;
-      color: var(--sub);
+    h1 { margin: 0 0 8px; font-size: 18px; line-height: 1.38; font-weight: 650; word-break: break-word; }
+    .meta { margin: 0 0 18px; font-size: 13.5px; line-height: 1.6; color: var(--sub); }
+    .err { margin: 0 0 12px; padding: 8px 10px; border-radius: 10px; background: var(--danger-bg); color: var(--danger); font-size: 13px; }
+    .field {
+      width: 100%;
+      height: 44px;
+      padding: 0 14px;
+      margin-bottom: 12px;
+      border-radius: 12px;
+      border: 1px solid rgba(15, 23, 42, 0.14);
+      background: #fff;
+      font-size: 15px;
+      text-align: center;
+      letter-spacing: 0.12em;
+      outline: none;
+    }
+    .field:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16); }
+    .submit-btn {
+      width: 100%;
+      height: 44px;
+      border: none;
+      border-radius: 12px;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14.5px;
+      font-weight: 600;
+      cursor: pointer;
     }
     .foot {
+      margin-top: 18px;
       padding-top: 14px;
       border-top: 1px solid var(--border);
       font-size: 12px;
       color: var(--sub);
-    }
-  </style>
+    }`;
+}
+
+function renderErrorPage(status, title, message, isHead = false) {
+  if (isHead) {
+    return new Response(null, {
+      status,
+      headers: {
+        ...BASE_SECURITY_HEADERS,
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': ERROR_PAGE_CSP,
+      },
+    });
+  }
+
+  const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>${escapeHtml(title)} · R2 云盘</title>
+  <style>${sharedCardStyles()}</style>
 </head>
 <body>
   <main class="card">
@@ -180,20 +228,64 @@ function renderErrorPage(status, title, message, isHead = false) {
   });
 }
 
+function renderPasscodePage(token, fileName, fileSize, remainingDownloads, errorMsg = '', status = 200) {
+  const limitTip = remainingDownloads !== null ? ` · 剩余 ${remainingDownloads} 次下载` : '';
+  const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>输入提取码 · R2 云盘</title>
+  <style>${sharedCardStyles()}</style>
+</head>
+<body>
+  <main class="card">
+    <div class="badge lock" aria-hidden="true">🔒</div>
+    <h1>${escapeHtml(fileName)}</h1>
+    <p class="meta">${escapeHtml(formatSizeShort(fileSize))}${escapeHtml(limitTip)} · 请输入提取码下载</p>
+    ${errorMsg ? `<p class="err" role="alert">${escapeHtml(errorMsg)}</p>` : ''}
+    <form method="POST" action="/s/${escapeHtml(encodeURIComponent(token))}" autocomplete="off">
+      <input class="field" type="password" name="passcode" maxlength="6" placeholder="请输入 4–6 位提取码" required autofocus />
+      <button class="submit-btn" type="submit">验证并下载</button>
+    </form>
+    <div class="foot">来自 R2 云盘 · 受提取码保护的临时分享</div>
+  </main>
+</body>
+</html>`;
+
+  return new Response(html, {
+    status,
+    headers: {
+      ...BASE_SECURITY_HEADERS,
+      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Security-Policy': PASSCODE_PAGE_CSP,
+    },
+  });
+}
+
 function getRequestId(request) {
   return (request.headers.get('CF-Ray') || request.headers.get('X-Request-Id') || '').trim().slice(0, 64);
+}
+
+function getClientIp(request) {
+  const cfIp = (request.headers.get('CF-Connecting-IP') || '').trim();
+  if (cfIp) return cfIp;
+  const xff = (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim();
+  return xff || 'unknown';
 }
 
 export async function onRequest(context) {
   const { request, env, params } = context;
   const method = request.method.toUpperCase();
   const isHead = method === 'HEAD';
+  const isPost = method === 'POST';
   const requestId = getRequestId(request);
 
-  if (method !== 'GET' && !isHead) {
+  if (method !== 'GET' && !isHead && !isPost) {
     return new Response('Method Not Allowed', {
       status: 405,
-      headers: { ...BASE_SECURITY_HEADERS, Allow: 'GET, HEAD' },
+      headers: { ...BASE_SECURITY_HEADERS, Allow: 'GET, HEAD, POST' },
     });
   }
 
@@ -214,25 +306,41 @@ export async function onRequest(context) {
   }
 
   const { id, key, etag: expectedEtag } = verified.payload;
+  const fileName = key.split('/').pop() || 'file';
   if (!env.DB) {
     return renderErrorPage(503, '服务暂不可用', '数据库绑定未配置，请联系空间管理员。', isHead);
   }
 
+  let shareRow;
   try {
-    const shareRow = await env.DB.prepare(
-      'SELECT id, object_key, etag, expires_at, revoked_at FROM share_links WHERE id = ?'
+    shareRow = await env.DB.prepare(
+      `SELECT id, object_key, etag, file_size, expires_at, revoked_at,
+              download_count, max_downloads, passcode_hash, passcode_salt, revoke_reason
+       FROM share_links WHERE id = ?`
     ).bind(id).first();
     if (!shareRow) {
       return renderErrorPage(403, '分享链接无效', '该分享链接未登记、已被清理或已失效。', isHead);
     }
     if (shareRow.revoked_at !== null && shareRow.revoked_at !== undefined) {
-      return renderErrorPage(410, '分享链接已被撤销', '分享者已主动撤销该链接，如需访问请联系对方重新生成。', isHead);
+      const reasonTip = {
+        deleted: '原文件已被删除，该分享链接已自动撤销。',
+        overwritten: '原文件已被覆盖更新，该分享链接已自动撤销。',
+        moved: '原文件已被移动或重命名，该分享链接已自动撤销。',
+      }[shareRow.revoke_reason] || '分享者已主动撤销该链接，如需访问请联系对方重新生成。';
+      return renderErrorPage(410, '分享链接已被撤销', reasonTip, isHead);
     }
     if (Number(shareRow.expires_at) <= Math.floor(Date.now() / 1000)) {
       return renderErrorPage(410, '分享链接已过期', '该临时链接已超过有效期，请联系分享者重新生成。', isHead);
     }
     if (shareRow.object_key !== key || !isExactEtagMatch(expectedEtag, shareRow.etag)) {
       return renderErrorPage(403, '分享链接无效', '分享记录与令牌信息不一致，已拒绝访问。', isHead);
+    }
+    if (
+      shareRow.max_downloads !== null
+      && shareRow.max_downloads !== undefined
+      && Number(shareRow.download_count ?? 0) >= Number(shareRow.max_downloads)
+    ) {
+      return renderErrorPage(410, '分享链接已达下载上限', '该临时链接已达到最大允许下载次数，无法继续访问。', isHead);
     }
   } catch (err) {
     logStructured('error', 'share.db_lookup_failed', {
@@ -243,7 +351,61 @@ export async function onRequest(context) {
     return renderErrorPage(500, '服务暂不可用', '校验分享状态时发生临时错误，请稍后重试。', isHead);
   }
 
-  const recordShareDownload = () => {
+  const hasPasscode = Boolean(shareRow.passcode_hash && shareRow.passcode_salt);
+  const hasMaxLimit = shareRow.max_downloads !== null && shareRow.max_downloads !== undefined;
+  const remainingDownloads = hasMaxLimit
+    ? Math.max(0, Number(shareRow.max_downloads) - Number(shareRow.download_count ?? 0))
+    : null;
+
+  // 提取码保护校验（GET 展示无脚本密码页，HEAD 返回 401，POST 校验提取码）
+  if (hasPasscode) {
+    if (isHead) {
+      return new Response(null, { status: 401, headers: BASE_SECURITY_HEADERS });
+    }
+    if (method === 'GET') {
+      return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads);
+    }
+    // POST 校验提取码（复用 D1 全局防爆破限流）
+    const rateKey = await hashIpOrRateKey(`share:${id}`, getClientIp(request), env);
+    const failState = await readRateLimit(env.DB, rateKey).catch(() => ({ count: 0, resetAt: 0 }));
+    if (failState.count >= MAX_PASSCODE_FAILURES && failState.resetAt > Date.now()) {
+      const retryAfter = Math.max(1, Math.ceil((failState.resetAt - Date.now()) / 1000));
+      const res = renderPasscodePage(
+        rawToken,
+        fileName,
+        shareRow.file_size,
+        remainingDownloads,
+        '尝试次数过多，请 5 分钟后再试。',
+        429
+      );
+      res.headers.set('Retry-After', String(retryAfter));
+      return res;
+    }
+
+    const readRes = await readTextWithLimit(request, MAX_FORM_BODY_BYTES);
+    if (!readRes.ok) {
+      return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads, '请求格式无效，请重试。', 400);
+    }
+    const formParams = new URLSearchParams(readRes.text);
+    const inputCode = String(formParams.get('passcode') || '').trim();
+    const inputHash = inputCode ? await hashSharePasscode(inputCode, shareRow.passcode_salt, env) : '';
+    const matched = Boolean(inputHash && await timingSafeEqualStr(inputHash, shareRow.passcode_hash));
+    if (!matched) {
+      const updated = await incrementRateLimit(env.DB, rateKey, PASSCODE_WINDOW_SECONDS).catch(() => ({ count: 1 }));
+      const left = Math.max(0, MAX_PASSCODE_FAILURES - Number(updated.count || 1));
+      const tip = left > 0 ? `提取码错误，还可尝试 ${left} 次。` : '尝试次数过多，请 5 分钟后再试。';
+      return renderPasscodePage(rawToken, fileName, shareRow.file_size, remainingDownloads, tip, left > 0 ? 403 : 429);
+    }
+    await clearRateLimit(env.DB, rateKey).catch(() => {});
+  } else if (isPost) {
+    return new Response('Method Not Allowed', {
+      status: 405,
+      headers: { ...BASE_SECURITY_HEADERS, Allow: 'GET, HEAD' },
+    });
+  }
+
+  // 下载计数：有次数上限时同步原子校验递增（防并发突破阅后即焚上限）；无上限时非阻塞 waitUntil
+  const recordDownloadAsync = () => {
     const nowSec = Math.floor(Date.now() / 1000);
     const task = Promise.resolve()
       .then(() =>
@@ -264,9 +426,18 @@ export async function onRequest(context) {
     return task;
   };
 
-  const fileName = key.split('/').pop() || 'file';
-  const rangeHeader = request.headers.get('Range');
-  const ifRangeHeader = request.headers.get('If-Range');
+  const tryConsumeLimitedDownload = async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const res = await env.DB.prepare(
+      `UPDATE share_links
+       SET download_count = download_count + 1, last_downloaded_at = ?
+       WHERE id = ? AND revoked_at IS NULL AND expires_at > ? AND download_count < max_downloads`
+    ).bind(nowSec, id, nowSec).run();
+    return Number(res?.meta?.changes ?? 0) === 1;
+  };
+
+  const rangeHeader = isPost ? null : request.headers.get('Range');
+  const ifRangeHeader = isPost ? null : request.headers.get('If-Range');
   let precheckedSize = null;
 
   try {
@@ -311,7 +482,6 @@ export async function onRequest(context) {
       return new Response(null, { status: 200, headers });
     }
 
-    // 若携带 Range，先校验元数据以保证覆盖返回 410、If-Range 不匹配降级 200、无效 Range 返回 416
     let useRange = Boolean(rangeHeader);
     if (rangeHeader) {
       const meta = await env.R2_BUCKET.head(key);
@@ -383,17 +553,38 @@ export async function onRequest(context) {
           headers: { ...BASE_SECURITY_HEADERS, 'Content-Range': `bytes */${totalSize}` },
         });
       }
+      if (offset === 0) {
+        if (hasMaxLimit) {
+          const ok = await tryConsumeLimitedDownload();
+          if (!ok) {
+            if (obj.body && typeof obj.body.cancel === 'function') {
+              try { await obj.body.cancel(); } catch (_) {}
+            }
+            return renderErrorPage(410, '分享链接已达下载上限', '该临时链接已达到最大允许下载次数，无法继续访问。');
+          }
+        } else {
+          recordDownloadAsync();
+        }
+      }
       const end = offset + length - 1;
       headers.set('Content-Range', `bytes ${offset}-${end}/${totalSize}`);
       headers.set('Content-Length', String(length));
-      if (offset === 0) {
-        recordShareDownload();
-      }
       return new Response(obj.body, { status: 206, headers });
     }
 
+    if (hasMaxLimit) {
+      const ok = await tryConsumeLimitedDownload();
+      if (!ok) {
+        if (obj.body && typeof obj.body.cancel === 'function') {
+          try { await obj.body.cancel(); } catch (_) {}
+        }
+        return renderErrorPage(410, '分享链接已达下载上限', '该临时链接已达到最大允许下载次数，无法继续访问。');
+      }
+    } else {
+      recordDownloadAsync();
+    }
+
     headers.set('Content-Length', String(totalSize));
-    recordShareDownload();
     return new Response(obj.body, { status: 200, headers });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

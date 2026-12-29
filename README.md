@@ -6,10 +6,11 @@
 
 - 📂 **目录浏览与虚拟树** — 面包屑导航、侧边栏目录树、零额外 Class A 消耗的文件夹递归统计（≤ 1,000 对象全盘模式）
 - 📤 **文件夹上传、剪贴板粘贴与分片直传** — 工具栏「上传」下拉菜单与移动端 FAB 均支持选择文件夹（`webkitdirectory`）并完整保留相对路径；支持**递归拖拽整个目录**（自动循环读取 Chrome `readEntries` 每批 100 项）与 **`Ctrl+V` / `Cmd+V` 剪贴板粘贴即传**（无名截图自动按时间戳命名）；多文件并发队列（`MAX_CONCURRENT_FILES = 3`），文件 ≥ `20 MB` 自动启用 R2 Multipart 上传（`10 MB` 分块），支持中途取消与自动 `abortMultipart`
-- 🔗 **D1 分享链接管理（严格模式 + 原子统计）** — 签发带随机 `jti` 的 `v: 2` HMAC-SHA256 限时下载直链并写入 D1 `share_links`；侧边栏与分享弹窗内一键进入「分享管理」查看有效/过期/撤销状态、下载次数与最近下载时间，支持单条立即撤销（`410`）与一键清理失效记录
+- 🔗 **D1 分享链接管理（严格模式 + 次数上限 + 提取码）** — 签发带随机 `jti` 的 `v: 2` HMAC-SHA256 限时下载直链并写入 D1 `share_links`；支持最大下载次数（`1` 阅后即焚 / `5` / `10` / 不限，同步原子防并发超发）与可选提取码（4–6 位盐值 HMAC 哈希 + 无脚本 `POST` 验证页 + 全局限流）；删除/覆盖/移动原文件时自动联动撤销旧分享并记录原因
+- 🗄️ **D1 文件索引、收藏与操作日志** — `objects` 元数据索引突破 R2 1,000 对象上限（列表/搜索 0 Class A 消耗，首次空库自动回填，支持「同步 R2」处理控制台直传）；独立 `file_meta` 星标与备注（移动/重命名自动跟随）；`audit_logs` 自动保留最近 30 天 / 500 条关键操作记录
 - 👁️ **多格式在线预览** — 图片相册（缩放/拖拽/旋转 + `heic-to` 本地解码与预取）、视频/音频 Range 流式播放、文本/代码阅读器（≤ `2 MB`）、PDF 按需流式预览（≤ `3 MB` 直取缓存，> `3 MB` 按 `512 KB` Range 切片，带高 DPR 像素上限）、Word（`.docx` 离线 Shadow DOM 净化与 XML 防炸弹校验）、Excel（`.xlsx`/`.xls` 工作表切换与检索）、ZIP 目录浏览与流式限额单文件提取（非 `.zip` 归档直接提示下载）
 - 📦 **批量操作与文件夹打包** — 勾选多选支持移动、重命名（防覆盖与交叉互换校验）、递归原子删除（单次最多 1,000 项，支持非空文件夹）、以及浏览器端 `JSZip` STORE 模式打包下载（> `100 MB` 或 > `200` 文件弹窗确认，硬上限 `300 MB`）
-- 🔐 **纵深安全防护** — Fail-Closed 默认拒绝（未设密码且未显式开启公开访问返回 `503`）、`HttpOnly + SameSite=Strict + Secure` 的 HMAC-SHA256 会话 Cookie（已彻底废除 `?auth=` 明文查询参数）、SHA-256 常量时间比对、同源 CSRF 校验、严格路径校验、危险 MIME 强制 `attachment` + `sandbox` CSP、API 统一附加 HSTS / `nosniff` / `X-Frame-Options: DENY` / `X-Request-Id`
+- 🔐 **纵深安全防护** — Fail-Closed 默认拒绝（未设密码且未显式开启公开访问返回 `503`）、`HttpOnly + SameSite=Strict + Secure` 的 `v: 2` HMAC-SHA256 会话 Cookie（含 `jti` 与 `session_version`）、D1 **全网强一致登录限流**、真正服务端登出与**一键下线全部设备**、SHA-256 常量时间比对、同源 CSRF 校验、严格路径校验、危险 MIME 强制 `attachment` + `sandbox` CSP、API 统一附加 HSTS / `nosniff` / `X-Frame-Options: DENY` / `X-Request-Id`
 - 📱 **响应式体验** — 桌面端列表/网格双视图与悬停快捷栏，移动端抽屉导航、FAB 与 Bottom Sheet 操作面板
 
 ---
@@ -32,7 +33,7 @@
 │   │   ├── upload.js              # 上传队列、普通上传与 10 MB 并发分块上传（含断点续传）
 │   │   ├── vendor-loader.js       # 自托管第三方库按需动态加载器
 │   │   ├── actions.js             # 新建目录、批量删除、移动/重命名与移动弹窗
-│   │   ├── actions/               # mobile.js / share.js / share-manager.js / zip.js
+│   │   ├── actions/               # mobile.js / share.js / share-manager.js / workspace.js / zip.js
 │   │   ├── preview.js             # 预览弹窗主协调器
 │   │   └── preview/               # docs.js / image.js / pdf.js / security.js / session.js
 │   └── vendor/                    # 自托管第三方前端库（配 1 年 immutable 缓存，统一带 ?v=）
@@ -43,20 +44,24 @@
 │       └── pdfjs/                 # PDF.js v3.11.174 (pdf.min.js + pdf.worker.min.js)
 ├── functions/
 │   ├── s/
-│   │   └── [token].js             # 公开只读单文件直链下载端点（严格 D1 校验 + 原子下载统计）
+│   │   └── [token].js             # 公开只读单文件直链下载端点（严格 D1 校验、提取码 POST 验证、原子次数限额）
 │   └── api/
-│       ├── _middleware.js         # 全局鉴权、Fail-Closed、CSRF、CORS、安全响应头与 X-Request-Id
-│       ├── _utils.js              # 严格 Key 校验、域隔离 HMAC v2 会话/分享签名、Cookie、ETag 与结构化日志
-│       ├── auth.js                # GET/POST/DELETE /api/auth（零 R2 开销，IPv6 /64 限流）
-│       ├── files.js               # GET /api/files（全盘虚拟树/递归/单目录 + Edge Cache）
-│       ├── file.js                # /api/file CRUD、Range 缓存与主路由分发
-│       ├── share.js               # GET/POST/DELETE /api/share（D1 分享链接签发、列表、撤销与清理）
+│       ├── _middleware.js         # 全局 D1 会话撤销校验、Fail-Closed、CSRF、CORS、安全响应头与 X-Request-Id
+│       ├── _d1.js                 # D1 统一数据访问层（会话/全局限流/对象索引/星标备注/审计日志/分享联动）
+│       ├── _utils.js              # 严格 Key 校验、域隔离 HMAC v2 会话/分享/提取码签名、Cookie、ETag 与结构化日志
+│       ├── auth.js                # GET/POST/DELETE /api/auth（D1 全局限流、真登出、revokeAll 一键下线）
+│       ├── files.js               # GET /api/files（D1 索引优先 0 Class A + ?q= 搜索 + 空库回填/降级 R2）
+│       ├── file.js                # /api/file CRUD、Range 缓存与 D1 索引/分享联动
+│       ├── meta.js                # /api/meta（审计日志、文件星标/备注、索引状态与分页同步 R2）
+│       ├── share.js               # GET/POST/DELETE /api/share（D1 分享链接签发、次数上限、提取码、撤销与清理）
 │       └── _file/                 # batch.js / common.js / mime.js / multipart.js
 ├── migrations/
-│   └── 0001_shares.sql            # Cloudflare D1 share_links 表结构与索引
+│   ├── 0001_shares.sql            # Cloudflare D1 share_links 表结构与索引
+│   └── 0002_d1_suite.sql          # PR #11 D1 扩展表（app_meta/revoked_sessions/auth_attempts/objects/file_meta/audit_logs）
 ├── tests/
 │   ├── backend-api.test.mjs       # 零依赖 node:test 后端单元/安全测试
-│   ├── frontend-logic.test.mjs    # 零依赖 node:test 前端配置、上传与缓存测试
+│   ├── d1-suite.test.mjs          # 零依赖 node:test D1 全套件测试（会话/限流/提取码/索引/收藏/日志）
+│   ├── frontend-logic.test.mjs    # 零依赖 node:test 前端配置、上传、缓存、分享与空间管理测试
 │   └── share-links.test.mjs       # 零依赖 node:test D1 严格模式分享链接与下载统计测试
 ├── wrangler.toml                  # Pages + R2 + D1 绑定配置（预览桶已隔离为 enwaycloud-preview）
 └── README.md
@@ -71,6 +76,7 @@
 | 名称 | 类型 | 必填 | 默认行为 | 说明 |
 | --- | --- | :---: | --- | --- |
 | `R2_BUCKET` | R2 绑定 | 是 | — | 存储桶绑定名称（生产：`enwaycloud`；预览：`enwaycloud-preview`） |
+| `DB` | D1 绑定 | 是 | — | D1 数据库绑定（生产：`enwaycloud-db`；预览默认留空保持隔离）。承载会话撤销、全局限流、分享链接、对象索引、星标备注与操作审计日志 |
 | `DRIVE_PASSWORD` | Secret | 否* | 空（触发 `503`） | 访问密码。*若未设置且 `ALLOW_PUBLIC_ACCESS !== 'true'`，所有 `/api/*` 返回 `503 Fail-Closed`；轮换会同步失效所有会话与已签发分享链接 |
 | `SESSION_SECRET` | Secret | 推荐 | 仅用密码派生 | 独立高熵随机串，与 `DRIVE_PASSWORD` 共同域隔离派生登录会话与分享链接 HMAC-SHA256 密钥；轮换会全局失效现有会话与分享链接 |
 | `ALLOW_PUBLIC_ACCESS` | Var | 否 | 关闭 | 仅当 `DRIVE_PASSWORD` 为空且显式设为 `'true'` 时才允许公开免密访问（该模式下禁用 `POST /api/share`） |
@@ -112,9 +118,10 @@ node --test tests/*.test.mjs
 
 1. **创建 Pages 项目**：连接 Git 仓库，Framework preset 选 `None`，Build command 留空，Build output directory 填 `public`。
 2. **创建并隔离预览 R2 桶**：在 **R2** 控制台创建 `enwaycloud-preview`，确保 Preview Deployment 与生产桶 `enwaycloud` 完全隔离。
-3. **配置 Secret**：在 Pages 环境变量中设置 `DRIVE_PASSWORD` 与独立随机 `SESSION_SECRET`。
-4. **配置平台级防爆破与限流（强烈推荐）**：应用层 `caches.default` 限流仅在单机房（PoP）生效。请在 **Cloudflare Dashboard → Security → WAF → Rate limiting rules** 为 `POST /api/auth`（以及按需为 `POST /api/share` 与公开端点 `GET/HEAD /s/*`）添加边缘限流规则（免费套餐含 1 条规则，可用 `or` 合并表达式）。
-5. **收紧 R2 未完成分块回收规则**：Cloudflare R2 存储桶**默认会在 7 天后自动过期未完成的 Multipart 上传**。建议在 **R2 → 存储桶 → Settings → Object lifecycle rules** 添加 `Abort incomplete multipart uploads` = **1 day**，更快释放被中断分块占用的 10 GB 免费额度。
+3. **初始化 D1 数据库并执行迁移**：绑定 `DB`（`enwaycloud-db`），依次执行 `migrations/0001_shares.sql` 与 `migrations/0002_d1_suite.sql`。
+4. **配置 Secret**：在 Pages 环境变量中设置 `DRIVE_PASSWORD` 与独立随机 `SESSION_SECRET`。
+5. **配置平台级防爆破与限流（建议叠加）**：应用层已升级为 D1 全网强一致限流（无 D1 时降级为单机房 `caches.default`）。仍建议在 **Cloudflare Dashboard → Security → WAF → Rate limiting rules** 为 `POST /api/auth` 与 `POST /s/*` 叠加边缘限流规则，拦截恶意流量在进入 Worker 之前。
+6. **收紧 R2 未完成分块回收规则**：Cloudflare R2 存储桶**默认会在 7 天后自动过期未完成的 Multipart 上传**。建议在 **R2 → 存储桶 → Settings → Object lifecycle rules** 添加 `Abort incomplete multipart uploads` = **1 day**，更快释放被中断分块占用的 10 GB 免费额度。
 
 ---
 
@@ -126,15 +133,17 @@ node --test tests/*.test.mjs
 
 | 方法 | 说明 |
 | --- | --- |
-| `GET /api/auth` | 会话探针（0 R2 开销，校验通过返回 `{ ok: true, publicMode }`） |
-| `POST /api/auth` | Body: `{ password: string }`，校验通过下发 `HttpOnly; SameSite=Strict; Path=/api` 会话 Cookie |
-| `DELETE /api/auth` | 清除本机 `r2_session` Cookie（注：无服务端黑名单，若怀疑 Cookie 泄露请轮换 `SESSION_SECRET` 或 `DRIVE_PASSWORD`） |
+| `GET /api/auth` | 会话探针（校验 `v: 2` HMAC 签名、D1 全局 `session_version` 与 `jti` 撤销表，返回 `{ ok: true, publicMode }`） |
+| `POST /api/auth` | Body: `{ password: string }`，D1 全网强一致限流防爆破，校验通过下发含 `jti` 与 `ver` 的 `v: 2` `HttpOnly; SameSite=Strict; Path=/api` 会话 Cookie |
+| `POST /api/auth?action=revokeAll` | 需登录 Cookie；原子递增 D1 `session_version` 并清空 `revoked_sessions`，强制下线全部已登录设备（含当前会话） |
+| `DELETE /api/auth` | 将当前会话 `jti` 写入 D1 `revoked_sessions` 实现真正服务端登出，并清除本机 `r2_session` Cookie |
 
-### 列表查询 `GET /api/files`
+### 列表与搜索 `GET /api/files`
 
 | 参数 | 类型 | 说明 |
 | --- | --- | --- |
-| `all` | `1` | 全盘轻量虚拟树扫描（整盘 ≤ 1,000 对象时仅消耗 1 次 Class A；超 1,000 返回 `truncated: true` 并自动降级） |
+| `all` | `1` | 优先从 D1 `objects` 索引返回全盘对象（0 R2 Class A，突破 1,000 上限）；首次空库自动从 R2 回填 |
+| `q` | string | 服务端跨目录关键词搜索（D1 `LIKE` 索引检索，返回匹配文件列表与总数） |
 | `prefix` | string | 目录前缀，如 `photos/2024/`（默认根目录） |
 | `recursive` | `1` | 降级模式下按需递归展开目录文件（最多扫描 3 页 / 3,000 对象） |
 | `cursor` | string | 分页游标 |
@@ -146,25 +155,37 @@ node --test tests/*.test.mjs
 | 方法 | 路由 / 参数 | 说明 |
 | --- | --- | --- |
 | `GET` | `?key=xxx[&download=1][&v=etag]` | 预览/下载文件，支持 `If-None-Match` 304、`If-Match` 强校验 `412`、`Range` 206 与 `If-Range` 降级 `200`（< `15 MB` 写入 Edge Cache，含 `Range` 边缘切片命中与条件头优先校验） |
-| `PUT` | `?key=xxx` | 普通上传（≤ `100 MB`，前端默认 ≤ `20 MB` 使用此接口） |
-| `PUT` | `?key=xxx&action=mkdir` | 新建文件夹（0 字节占位对象） |
+| `PUT` | `?key=xxx` | 普通上传（≤ `100 MB`，同步 D1 `objects`、自动撤销该文件旧分享 `overwritten`、记录审计日志） |
+| `PUT` | `?key=xxx&action=mkdir` | 新建文件夹（0 字节占位对象，同步 D1 `objects` 并记录审计日志） |
 | `POST` | `?key=xxx&action=createMultipart` | 创建 Multipart 上传任务，返回 `{ key, uploadId }` |
 | `PUT` | `?key=xxx&action=uploadPart&uploadId=xxx&partNumber=N` | 上传分块（`partNumber` 为 `1–10000` 整数） |
-| `POST` | `?key=xxx&action=completeMultipart` | 合并分块（Body: `{ uploadId, parts: [{ partNumber, etag }] }`，禁止重复分块号） |
+| `POST` | `?key=xxx&action=completeMultipart` | 合并分块（同步 D1 `objects`、撤销旧分享 `overwritten`、记录审计日志） |
 | `DELETE` | `?key=xxx&action=abortMultipart&uploadId=xxx` | 中止分块上传并释放已传分块 |
-| `DELETE` | `?key=xxx` | 删除单个文件或空文件夹 |
-| `POST` | `?action=batchDelete` | Body: `{ keys: string[], expandFolders?: boolean }`，原子批量删除（最多 `1000` 项，超限返回 `400`/`413`） |
-| `POST` | `?action=move` | Body: `{ items: [{ from, to, expandFolder? }], overwrite?: boolean }`，移动/重命名（最多 `500` 项；默认 `onlyIf` 防并发覆盖，拒绝交叉互换覆盖；`expandFolder: true` 单次最多 `1` 页 / `6` 项，超限返回 `400`） |
+| `DELETE` | `?key=xxx` | 删除单个文件或空文件夹（同步清理 D1 `objects`、`file_meta` 并撤销关联分享 `deleted`） |
+| `POST` | `?action=batchDelete` | Body: `{ keys: string[], expandFolders?: boolean }`，原子批量删除（最多 `1000` 项，同步清理 D1 索引/星标备注并撤销关联分享） |
+| `POST` | `?action=move` | Body: `{ items: [{ from, to, expandFolder? }], overwrite?: boolean }`，移动/重命名（同步迁移 D1 `objects` 与 `file_meta`，自动撤销旧路径分享 `moved`） |
+
+### 空间管理扩展 `/api/meta`
+
+| 方法 | 路由 / 参数 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/meta?action=audit[&limit=100]` | 获取操作审计日志（自动裁剪 30 天 / 500 条，IP 已加盐哈希脱敏） |
+| `DELETE` | `/api/meta?action=audit` | 清空操作审计日志并记录 `audit.cleared` |
+| `GET` | `/api/meta?action=stars` | 获取全部已收藏或含备注的文件元数据列表及 `starredCount` |
+| `PUT` | `/api/meta?action=star` | Body: `{ key, starred: boolean }`，切换文件星标收藏 |
+| `PUT` | `/api/meta?action=note` | Body: `{ key, note: string }`，设置或清除文件备注（≤ `500` 字符） |
+| `GET` | `/api/meta?action=indexStatus` | 查询 D1 `objects` 索引完整性、同步时间、对象数与总大小 |
+| `POST` | `/api/meta?action=syncR2` | Body: `{ cursor?, syncToken? }`，分页将 R2 全量对象同步至 D1（每批最多 5 页 / 5,000 对象），结束后按 `syncToken` 安全清理孤儿记录 |
 
 ### 分享下载链接 `/api/share` 与 `/s/<token>`
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/share` | 需登录 Cookie；返回最近 `200` 条分享记录（含状态 `active`/`expired`/`revoked`、下载次数、最近下载时间）与全局 `activeCount` / `expiredCount` / `revokedCount` / `totalCount` |
-| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number }`（`60`–`2592000` 秒，默认 `24h`）。签发带随机 `jti` 的 `v: 2` HMAC-SHA256 令牌并写入 D1 `share_links`，绑定当前文件 ETag；免密公开模式返回 `403` |
-| `DELETE` | `/api/share?id=<id>` | 需登录 Cookie；将指定记录标记为已撤销（`revoked_at`），不影响原文件，之后访问返回 `410` |
-| `DELETE` | `/api/share?action=cleanup` | 需登录 Cookie；一键清除所有已撤销或已过期的历史记录，返回 `{ deletedCount }` |
-| `GET` / `HEAD` | `/s/<token>` | 严格模式公开只读直链下载（拒绝旧版无状态 `v: 1` 令牌与未入库记录并返回 `403`；已撤销/过期/文件被覆盖返回 `410`、删除返回 `404`）。`GET` 完整下载或 `Range` 起始字节为 `0` 时在 `waitUntil` 内原子递增 `download_count` 并更新 `last_downloaded_at`（`HEAD` 与后续分片不计次，统计写入失败不阻断下载） |
+| `GET` | `/api/share` | 需登录 Cookie；返回最近 `200` 条分享记录（含状态 `active`/`expired`/`exhausted`/`revoked`、`revokeReason`、`maxDownloads`、`hasPasscode`、下载次数）与全局统计 |
+| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number, maxDownloads?: number \| null, passcode?: string }`（可选 `1`/`5`/`10` 次上限与 4–6 位字母数字提取码，盐值 HMAC 存储）；免密公开模式返回 `403` |
+| `DELETE` | `/api/share?id=<id>` | 需登录 Cookie；将指定记录标记为已撤销（`revoked_at` + `revoke_reason='manual'`），之后访问返回 `410` |
+| `DELETE` | `/api/share?action=cleanup` | 需登录 Cookie；一键清除所有已撤销、已过期或已达下载上限的历史记录，返回 `{ deletedCount }` |
+| `GET` / `HEAD` / `POST` | `/s/<token>` | 严格模式公开只读直链下载（拒绝 `v: 1` 与未入库记录并返回 `403`；撤销/过期/达上限/文件被覆盖返回 `410`、删除返回 `404`）。带提取码链接在 `GET` 返回无脚本毛玻璃输入页（`HEAD` 返回 `401`），提交 `POST` 验证通过（受 D1 全局限流保护）后直接流式下载；设定 `maxDownloads` 时采用同步原子 `download_count < max_downloads` 校验防并发超发 |
 
 ---
 
@@ -179,8 +200,8 @@ A：R2 单次 `PUT` 上限 `5 GiB`（受 Cloudflare Free 域名请求体限制�
 **Q：删除非空文件夹提示什么？**  
 A：通过网页多选或行内删除按钮会调用 `POST /api/file?action=batchDelete`，支持一次性原子递归删除非空文件夹（单次上限 `1,000` 对象）；直接调用 `DELETE /api/file?key=dir/` 仅允许删除空文件夹。
 
-**Q：为什么大桶（> 1,000 对象）部分全盘功能会灰掉？**  
-A：为严控 R2 免费 Class A 额度，`?all=1` 单次最多扫描 1,000 个对象；超出时自动切换为按目录懒加载降级模式。批量删除文件夹时后端会去重嵌套前缀并限制最多 `16` 次 `list()`（单目录最多 `2` 页、总数 `1,000` 项，超限返回 `413`）；移动/重命名文件夹由前端通过 `?recursive=1` 展开（最多 `5` 轮 × `3` 页）后按每批 `6` 项分片提交，直接调用后端 `expandFolder: true` 最多展开 `1` 页 / `6` 个对象（超限返回 `400`）。
+**Q：为什么大桶（> 1,000 对象）在升级后也能秒开全盘检索？**  
+A：已启用 D1 `objects` 元数据索引：当索引标记为完整（`index_complete = '1'`）时，列表与 `?q=` 搜索直接读取 D1（0 次 R2 Class A 消耗）。若曾在 Cloudflare R2 控制台直接上传或删除文件，可在侧边栏底部点击「同步 R2」执行增量校准与孤儿清理。
 
 ---
 

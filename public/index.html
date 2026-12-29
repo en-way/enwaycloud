@@ -5,25 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261229_01" />
-  <link rel="modulepreload" href="/js/config.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/state.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/api.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/cache.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/ui.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/preview.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/upload.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/actions.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_01" />
-  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_01" />
+  <link rel="stylesheet" href="/style.css?v=20261229_02" />
+  <link rel="modulepreload" href="/js/config.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/state.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/api.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/cache.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/ui.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/preview.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/upload.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/actions.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_02" />
+  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_02" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📁</text></svg>" />
 </head>
 <body>
@@ -157,6 +158,13 @@
         </div>
 
         <div class="sidebar-section sidebar-share-section">
+          <button type="button" id="btn-filter-starred" class="sidebar-nav-item sidebar-share-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+            </svg>
+            <span>我的收藏</span>
+            <span id="starred-badge" class="sidebar-share-badge" hidden>0</span>
+          </button>
           <button type="button" id="btn-open-share-manager" class="sidebar-nav-item sidebar-share-btn">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
@@ -164,6 +172,15 @@
             </svg>
             <span>分享管理</span>
             <span id="share-active-badge" class="sidebar-share-badge" hidden>0</span>
+          </button>
+          <button type="button" id="btn-open-audit-modal" class="sidebar-nav-item sidebar-share-btn">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+              <polyline points="14 2 14 8 20 8"/>
+              <line x1="8" y1="13" x2="16" y2="13"/>
+              <line x1="8" y1="17" x2="13" y2="17"/>
+            </svg>
+            <span>操作日志</span>
           </button>
         </div>
 
@@ -184,6 +201,11 @@
             <div class="storage-bar-fill" id="storage-bar-fill"></div>
           </div>
           <div class="storage-legend" id="storage-legend"></div>
+        </div>
+
+        <div class="sidebar-tools-row">
+          <button id="btn-sync-r2-index" class="btn btn-secondary btn-xs sidebar-tool-btn" type="button" title="从 R2 全量同步文件索引至 D1">同步 R2</button>
+          <button id="btn-revoke-all-sessions" class="btn btn-danger-ghost btn-xs sidebar-tool-btn" type="button" title="下线全部已登录设备（含当前设备）">下线全端</button>
         </div>
 
         <button id="btn-logout-drawer" class="btn btn-ghost btn-block sidebar-logout-btn" type="button" title="锁定并退出">
@@ -623,6 +645,18 @@
           </svg>
           <span>分享下载链接</span>
         </button>
+        <button id="sheet-btn-star" class="bottom-sheet-action" type="button" data-sheet-action="star">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+          </svg>
+          <span>收藏星标</span>
+        </button>
+        <button id="sheet-btn-note" class="bottom-sheet-action" type="button" data-sheet-action="note">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+          </svg>
+          <span>编辑备注</span>
+        </button>
         <button id="sheet-btn-rename" class="bottom-sheet-action" type="button" data-sheet-action="rename">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
@@ -859,14 +893,32 @@
         </div>
       </div>
 
+      <div class="share-section">
+        <span id="share-limit-label" class="share-label">下载次数限制</span>
+        <div id="share-limit-group" class="share-ttl-group" role="group" aria-labelledby="share-limit-label">
+          <button type="button" class="share-ttl-btn active" data-share-limit="" aria-pressed="true">不限</button>
+          <button type="button" class="share-ttl-btn" data-share-limit="1" aria-pressed="false">1 次</button>
+          <button type="button" class="share-ttl-btn" data-share-limit="5" aria-pressed="false">5 次</button>
+          <button type="button" class="share-ttl-btn" data-share-limit="10" aria-pressed="false">10 次</button>
+        </div>
+      </div>
+
+      <div class="share-section">
+        <label for="share-passcode-input" class="share-label">可选提取码（4–6 位字母或数字，留空即直链下载）</label>
+        <div class="share-passcode-row">
+          <input type="text" id="share-passcode-input" class="input share-passcode-input" maxlength="6" placeholder="例如：8866 或 ab12" autocomplete="off" spellcheck="false" />
+          <button type="button" id="btn-regenerate-share" class="btn btn-secondary btn-sm">应用并生成</button>
+        </div>
+      </div>
+
       <p id="share-status" class="share-status" aria-live="polite" hidden></p>
       <p id="share-error" class="error-text" role="alert" hidden></p>
 
       <div id="share-results" class="share-results" aria-busy="false">
         <div class="share-section">
           <div class="share-label-row">
-            <label for="share-url-input" class="share-label">下载链接（浏览器打开即下载，支持断点续传）</label>
-            <a id="share-open-link" class="share-open-link" href="#" target="_blank" rel="noopener noreferrer" hidden>测试下载 ↗</a>
+            <label for="share-url-input" class="share-label">下载链接（支持断点续传；若设提取码需先验证）</label>
+            <a id="share-open-link" class="share-open-link" href="#" target="_blank" rel="noopener noreferrer" hidden>测试打开 ↗</a>
           </div>
           <div class="share-link-row">
             <input type="text" id="share-url-input" class="input share-url-input" readonly placeholder="暂未生成" />
@@ -876,7 +928,7 @@
       </div>
 
       <p id="share-expiry-text" class="share-expiry-text" hidden></p>
-      <p class="share-note">受 D1 托管的限时签名直链，打开即下载并自动统计次数（微信内若无法下载，请点右上角「在浏览器打开」）。可在「分享管理」中随时撤销，覆盖/删除文件或修改密码后自动失效。</p>
+      <p class="share-note">受 D1 托管的限时签名直链。可在「分享管理」中随时撤销，删除/覆盖/移动原文件或修改密码后自动失效。</p>
 
       <div class="modal-actions share-modal-actions">
         <button type="button" id="btn-open-share-manager-from-modal" class="btn btn-ghost btn-sm share-manage-shortcut">管理全部链接 →</button>
@@ -893,7 +945,7 @@
       <div class="share-manager-header">
         <div>
           <h2 id="share-manager-title" class="share-modal-title">分享链接管理</h2>
-          <p class="share-manager-subtitle">查看下载统计、复制测试链接，或随时撤销已发出的分享</p>
+          <p class="share-manager-subtitle">查看下载统计、提取码保护状态与撤销原因，随时撤销已发出的分享</p>
         </div>
         <button type="button" id="btn-share-manager-close" class="btn-icon" aria-label="关闭分享管理弹窗" title="关闭">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -923,10 +975,74 @@
   </div>
 
   <!-- ═══════════════════════════════════════════════
+       操作审计日志 Modal
+  ═══════════════════════════════════════════════ -->
+  <div id="audit-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="audit-modal-title">
+    <div class="modal-box audit-modal-box">
+      <div class="share-manager-header">
+        <div>
+          <h2 id="audit-modal-title" class="share-modal-title">操作审计日志</h2>
+          <p class="share-manager-subtitle">自动保留最近 30 天内最多 500 条关键操作记录（IP 已哈希脱敏）</p>
+        </div>
+        <button type="button" id="btn-audit-close" class="btn-icon" aria-label="关闭操作日志" title="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="share-manager-toolbar">
+        <span class="share-stat-note">登录 / 下线 / 上传 / 删除 / 移动 / 分享 / 同步</span>
+        <div class="share-manager-toolbar-actions">
+          <button type="button" id="btn-audit-refresh" class="btn btn-secondary btn-xs">刷新</button>
+          <button type="button" id="btn-audit-clear" class="btn btn-danger-ghost btn-xs" disabled>清空日志</button>
+        </div>
+      </div>
+
+      <p id="audit-status" class="share-status" aria-live="polite" hidden></p>
+      <p id="audit-error" class="error-text" role="alert" hidden></p>
+      <div id="audit-list" class="audit-list" role="region" aria-label="操作日志列表"></div>
+
+      <div class="modal-actions">
+        <button type="button" id="btn-audit-done" class="btn btn-secondary">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════
+       文件备注 Modal
+  ═══════════════════════════════════════════════ -->
+  <div id="note-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="note-modal-title">
+    <div class="modal-box note-modal-box">
+      <div class="share-manager-header">
+        <div>
+          <h2 id="note-modal-title" class="share-modal-title">文件备注</h2>
+          <p id="note-file-name" class="share-manager-subtitle"></p>
+        </div>
+        <button type="button" id="btn-note-close" class="btn-icon" aria-label="关闭备注弹窗" title="关闭">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="6" x2="6" y2="18"/>
+            <line x1="6" y1="6" x2="18" y2="18"/>
+          </svg>
+        </button>
+      </div>
+      <form id="note-form">
+        <textarea id="note-input" class="input note-textarea" maxlength="500" placeholder="输入简短备注（最多 500 字，留空保存可清除；移动/重命名会自动保留）"></textarea>
+        <p id="note-error" class="error-text" role="alert" hidden></p>
+        <div class="modal-actions">
+          <button type="button" id="btn-note-cancel" class="btn btn-ghost">取消</button>
+          <button type="submit" id="btn-note-submit" class="btn btn-primary">保存备注</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════
        Toast 通知
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261229_01"></script>
+  <script type="module" src="/app.js?v=20261229_02"></script>
 </body>
 </html>
