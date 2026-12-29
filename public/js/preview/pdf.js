@@ -3,11 +3,11 @@
  * PDF Range 流式按页预览（适应屏宽 / 页码输入跳转 / 记忆进度 / 边缘手势翻页 / DPR 像素保护）
  */
 
-import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261229_03';
-import { dom } from '../state.js?v=20261229_03';
-import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261229_03';
-import { loadScript } from '../vendor-loader.js?v=20261229_03';
-import { setPreviewCleanup, isPreviewSessionActive, hasHigherModalOpen, renderPreviewFallback } from './session.js?v=20261229_03';
+import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261229_04';
+import { dom } from '../state.js?v=20261229_04';
+import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261229_04';
+import { loadScript } from '../vendor-loader.js?v=20261229_04';
+import { setPreviewCleanup, isPreviewSessionActive, hasHigherModalOpen, renderPreviewFallback } from './session.js?v=20261229_04';
 
 const MAX_PDF_CANVAS_PIXELS = 16_000_000;
 

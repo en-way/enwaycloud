@@ -33,6 +33,8 @@ import {
   upsertIndexedObjectsBatch,
   deleteOrphanIndexedObjects,
   markObjectIndexState,
+  setIndexSyncStartedAt,
+  getIndexSyncStartedAt,
   getCurrentSessionVersion,
   listActiveSessions,
   revokeSingleActiveSession,
@@ -157,10 +159,18 @@ export async function onRequest(context) {
       }
       const parsed = await readJsonBody(request);
       if (!parsed.ok) return jsonResponse({ error: parsed.error }, parsed.status);
-      const cursorIn = typeof parsed.body.cursor === 'string' && parsed.body.cursor ? parsed.body.cursor : undefined;
+      const rawCursor = parsed.body.cursor;
+      if (rawCursor !== undefined && rawCursor !== null && (typeof rawCursor !== 'string' || rawCursor.length > 1024)) {
+        return jsonResponse({ error: '无效的分页游标' }, 400);
+      }
+      const cursorIn = (typeof rawCursor === 'string' && rawCursor) ? rawCursor : undefined;
       const syncToken = (typeof parsed.body.syncToken === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(parsed.body.syncToken))
         ? parsed.body.syncToken
         : toBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+
+      if (!cursorIn) {
+        await setIndexSyncStartedAt(env.DB, Math.floor(Date.now() / 1000) - 60);
+      }
 
       let cursor = cursorIn;
       let scannedCount = 0;
@@ -184,8 +194,10 @@ export async function onRequest(context) {
 
       let removedCount = 0;
       if (!truncated) {
-        removedCount = await deleteOrphanIndexedObjects(env.DB, syncToken);
         const nowSec = Math.floor(Date.now() / 1000);
+        const startedAt = await getIndexSyncStartedAt(env.DB).catch(() => 0);
+        const safeBeforeIso = new Date(((startedAt > 0 ? startedAt : (nowSec - 60))) * 1000).toISOString();
+        removedCount = await deleteOrphanIndexedObjects(env.DB, syncToken, safeBeforeIso);
         await markObjectIndexState(env.DB, { complete: true, syncedAt: nowSec });
         recordAuditLog(context, env, request, {
           action: 'index.synced',

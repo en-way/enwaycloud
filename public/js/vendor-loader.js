@@ -3,7 +3,7 @@
  * 本地 /vendor/* 第三方库按需加载与 Promise 缓存（解耦 actions 与 preview）
  */
 
-import { VENDOR_URLS } from './config.js?v=20261229_03';
+import { VENDOR_URLS } from './config.js?v=20261229_04';
 
 const scriptPromiseCache = new Map();
 

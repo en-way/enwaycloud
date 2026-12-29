@@ -3,17 +3,17 @@
  * 单文件 D1 托管 HMAC v2 下载直链生成弹窗控制（支持有效期、下载次数限制与可选提取码）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_03';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_03';
-import { apiFetch, showToast } from '../api.js?v=20261229_03';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_04';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_04';
+import { apiFetch, showToast } from '../api.js?v=20261229_04';
 import {
   validateSameOriginShareUrl,
   copyShareText,
   formatShareTimeLocal,
   adjustShareActiveBadge,
   openShareManagerModal,
-} from './share-manager.js?v=20261229_03';
-import { getShareDefaults } from './settings.js?v=20261229_03';
+} from './share-manager.js?v=20261229_04';
+import { getShareDefaults } from './settings.js?v=20261229_04';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
@@ -27,6 +27,7 @@ const DEFAULT_SHARE_TTL = 86400;
 let activeShareFile = null;
 let selectedTtl = DEFAULT_SHARE_TTL;
 let selectedMaxDownloads = null; // null = 不限
+let lastGeneratedPasscode = '';
 let shareRequestSeq = 0;
 let activeShareAbortController = null;
 
@@ -49,6 +50,7 @@ function syncMaxDownloadsButtons() {
 }
 
 function clearShareOutputFields(placeholderText = '暂未生成') {
+  lastGeneratedPasscode = '';
   if (dom.shareUrlInput) {
     dom.shareUrlInput.value = '';
     dom.shareUrlInput.placeholder = placeholderText;
@@ -141,6 +143,7 @@ async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDow
     if (!dom.shareUrlInput) {
       throw new Error('页面脚本版本不一致，请刷新页面后重试');
     }
+    lastGeneratedPasscode = data.hasPasscode ? passcode : '';
     dom.shareUrlInput.value = safeShareUrl;
     dom.shareUrlInput.placeholder = '暂未生成';
     if (dom.shareOpenLink) {
@@ -213,6 +216,7 @@ export function closeShareModal() {
     activeShareAbortController = null;
   }
   activeShareFile = null;
+  lastGeneratedPasscode = '';
   setShareDirty(false);
   setShareBusy(false);
   closeOverlayModal(dom.shareModal);
@@ -252,7 +256,7 @@ dom.btnRegenerateShare?.addEventListener('click', () => {
 
 dom.btnCopyShareUrl?.addEventListener('click', () => {
   const url = dom.shareUrlInput?.value || '';
-  const code = String(dom.sharePasscodeInput?.value || '').trim();
+  const code = lastGeneratedPasscode;
   const payload = code ? `下载链接：${url}\n提取码：${code}` : url;
   copyShareText(payload, code ? '已复制链接与提取码' : '已复制下载链接', dom.shareUrlInput);
 });

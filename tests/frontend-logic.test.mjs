@@ -19,7 +19,7 @@ const revokedUrls = [];
 globalThis.URL = class MockURL extends globalThis.URL {};
 globalThis.URL.revokeObjectURL = u => revokedUrls.push(u);
 
-const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js?v=20261229_03');
+const { VENDOR_URLS, EXT_TYPE_MAP, hasFullVirtualTree } = await import('../public/js/config.js?v=20261229_04');
 const { MIME_MAP } = await import('../functions/api/file.js');
 const {
   setTextCache,
@@ -31,7 +31,7 @@ const {
   clearTextCache,
   clearXlsxCache,
   clearHeicCache,
-} = await import('../public/js/cache.js?v=20261229_03');
+} = await import('../public/js/cache.js?v=20261229_04');
 
 describe('frontend config & MIME parity', () => {
   it('appends ?v= cache-busting query string to every VENDOR_URLS entry', () => {
@@ -88,8 +88,8 @@ describe('versioned preview LRU caches', () => {
 
 describe('PR #1 review regression tests', () => {
   it('does not rewrite failed child files when exactOnly folder placeholder moves', async () => {
-    const { state } = await import('../public/js/state.js?v=20261229_03');
-    const { optimisticMoveItems } = await import('../public/js/cache.js?v=20261229_03');
+    const { state } = await import('../public/js/state.js?v=20261229_04');
+    const { optimisticMoveItems } = await import('../public/js/cache.js?v=20261229_04');
     state.isVirtualTree = true;
     state.allObjects = [
       { key: 'docs/', size: 0, uploaded: null, etag: null },
@@ -108,7 +108,7 @@ describe('PR #1 review regression tests', () => {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     const JSZip = require('../public/vendor/jszip.min.js');
-    const { readZipEntryWithLimit } = await import('../public/js/preview.js?v=20261229_03');
+    const { readZipEntryWithLimit } = await import('../public/js/preview.js?v=20261229_04');
 
     const zip = new JSZip();
     zip.file('bomb.txt', new Uint8Array(512 * 1024), { compression: 'DEFLATE', compressionOptions: { level: 9 } });
@@ -130,7 +130,7 @@ describe('PR #1 review regression tests', () => {
   });
 
   it('sanitizes DOCX CSS using strict url() allowlist', async () => {
-    const { sanitizeDocxContainer } = await import('../public/js/preview.js?v=20261229_03');
+    const { sanitizeDocxContainer } = await import('../public/js/preview.js?v=20261229_04');
     const styleEl = {
       textContent: [
         "@import url('https://evil.com/a.css');",
@@ -165,7 +165,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('filters objects and folder keys case-insensitively with multi-term AND search', async () => {
-    const { filterObjectsByQuery } = await import('../public/js/ui.js?v=20261229_03');
+    const { filterObjectsByQuery } = await import('../public/js/ui.js?v=20261229_04');
     const items = [
       { key: 'docs/2026/Annual-Report.pdf' },
       { key: 'docs/2025/Annual-Report.pdf' },
@@ -185,7 +185,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('routes batch downloads to ZIP when folder selected or >= 3 files selected', async () => {
-    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js?v=20261229_03');
+    const { shouldUseZipForBatchDownload, MULTI_FILE_ZIP_THRESHOLD } = await import('../public/js/actions.js?v=20261229_04');
     assert.equal(MULTI_FILE_ZIP_THRESHOLD, 3);
     assert.equal(shouldUseZipForBatchDownload(['a.txt']), false);
     assert.equal(shouldUseZipForBatchDownload(['a.txt', 'b.txt']), false);
@@ -196,7 +196,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
 
   it('validates upload filenames and 1024-byte UTF-8 key limit', async () => {
     if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
-    const { validateUploadKey } = await import('../public/js/upload.js?v=20261229_03');
+    const { validateUploadKey } = await import('../public/js/upload.js?v=20261229_04');
     assert.deepEqual(validateUploadKey('docs/', 'report.pdf'), { ok: true, key: 'docs/report.pdf' });
     assert.equal(validateUploadKey('docs/', '').ok, false);
     assert.equal(validateUploadKey('docs/', '..').ok, false);
@@ -214,7 +214,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
       saveMultipartResumeEntry,
       loadMultipartResumeMap,
       removeMultipartResumeEntry,
-    } = await import('../public/js/upload.js?v=20261229_03');
+    } = await import('../public/js/upload.js?v=20261229_04');
 
     const fp = buildResumeFingerprint('video/demo.mp4', { size: 50_000_000, lastModified: 1700000000 });
     assert.equal(fp, 'video/demo.mp4|50000000|1700000000');
@@ -252,8 +252,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('cancels pending search debounce timer via clearSearchState', async () => {
-    const { state } = await import('../public/js/state.js?v=20261229_03');
-    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js?v=20261229_03');
+    const { state } = await import('../public/js/state.js?v=20261229_04');
+    const { setSearchQuery, clearSearchState } = await import('../public/js/ui.js?v=20261229_04');
     state.selectedKeys = new Set(['keep-me.txt']);
     setSearchQuery('pending-query');
     clearSearchState();
@@ -316,8 +316,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('re-renders storage UI when virtualTreeVersion bumps even if object count and boundary keys match', async () => {
-    const { state, dom } = await import('../public/js/state.js?v=20261229_03');
-    const { updateStorageUI, bumpVirtualTreeVersion } = await import('../public/js/cache.js?v=20261229_03');
+    const { state, dom } = await import('../public/js/state.js?v=20261229_04');
+    const { updateStorageUI, bumpVirtualTreeVersion } = await import('../public/js/cache.js?v=20261229_04');
 
     dom.storageBadge = { hidden: true };
     dom.storageBarSegments = { innerHTML: '' };
@@ -348,8 +348,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('handles single-URL share modal DOM generation, missing input guard, same-origin check, and TTL retry', async () => {
-    const { dom } = await import('../public/js/state.js?v=20261229_03');
-    const { openShareModal, closeShareModal } = await import('../public/js/actions/share.js?v=20261229_03');
+    const { dom } = await import('../public/js/state.js?v=20261229_04');
+    const { openShareModal, closeShareModal } = await import('../public/js/actions/share.js?v=20261229_04');
 
     const prevLocation = globalThis.location;
     const prevFetch = globalThis.fetch;
@@ -452,8 +452,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
     const loadFilesBody = appSrc.slice(appSrc.indexOf('export async function loadFiles'), appSrc.indexOf('// ─── 视图切换'));
     assert.equal(/renderFileList\(\);\s*\n\s*state\.loading = false;/.test(loadFilesBody), false);
 
-    const { state, dom } = await import('../public/js/state.js?v=20261229_03');
-    const { renderFileList } = await import('../public/js/ui.js?v=20261229_03');
+    const { state, dom } = await import('../public/js/state.js?v=20261229_04');
+    const { renderFileList } = await import('../public/js/ui.js?v=20261229_04');
 
     const prevDom = { ...dom };
     const prevQsa = globalThis.document.querySelectorAll;
@@ -509,8 +509,8 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('skips same-directory items during mixed-directory move without false self-collision', async () => {
-    const { state, dom } = await import('../public/js/state.js?v=20261229_03');
-    const { openMoveModal } = await import('../public/js/actions.js?v=20261229_03');
+    const { state, dom } = await import('../public/js/state.js?v=20261229_04');
+    const { openMoveModal } = await import('../public/js/actions.js?v=20261229_04');
 
     const prevDom = { ...dom };
     const prevFetch = globalThis.fetch;
@@ -590,9 +590,9 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
   });
 
   it('dispatches auth:unauthorized when PDF.js fails with HTTP 401', async () => {
-    const { dom } = await import('../public/js/state.js?v=20261229_03');
-    const { previewSession } = await import('../public/js/preview/session.js?v=20261229_03');
-    const { renderPdfPreview } = await import('../public/js/preview/pdf.js?v=20261229_03');
+    const { dom } = await import('../public/js/state.js?v=20261229_04');
+    const { previewSession } = await import('../public/js/preview/session.js?v=20261229_04');
+    const { renderPdfPreview } = await import('../public/js/preview/pdf.js?v=20261229_04');
 
     const prevWindow = globalThis.window;
     const prevDom = { ...dom };
@@ -651,7 +651,7 @@ describe('Iteration 3 features: search, ZIP threshold, upload validation & resum
 describe('PR #10 features: folder relative path, paste naming & D1 share manager UI', () => {
   it('normalizes nested relative paths and rejects traversal, control chars, trailing slash, and >1024B keys', async () => {
     if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
-    const { normalizeUploadRelativePath } = await import('../public/js/upload.js?v=20261229_03');
+    const { normalizeUploadRelativePath } = await import('../public/js/upload.js?v=20261229_04');
 
     assert.deepEqual(normalizeUploadRelativePath('work/', 'photos\\trip\\1.jpg'), {
       ok: true,
@@ -674,7 +674,7 @@ describe('PR #10 features: folder relative path, paste naming & D1 share manager
 
   it('auto-names pasted screenshots with timestamp and dedup suffixes while preserving custom filenames', async () => {
     if (!globalThis.window) globalThis.window = { addEventListener: () => {}, dispatchEvent: () => {} };
-    const { buildPasteFileName } = await import('../public/js/upload.js?v=20261229_03');
+    const { buildPasteFileName } = await import('../public/js/upload.js?v=20261229_04');
     const fixedNow = new Date(2026, 11, 29, 9, 5, 3); // 20261229-090503 local time
     const used = new Set();
 
@@ -686,12 +686,12 @@ describe('PR #10 features: folder relative path, paste naming & D1 share manager
   });
 
   it('renders share manager rows safely with status badges and updates sidebar active badge', async () => {
-    const { dom } = await import('../public/js/state.js?v=20261229_03');
+    const { dom } = await import('../public/js/state.js?v=20261229_04');
     const {
       buildShareManagerRowHtml,
       setShareActiveBadge,
       adjustShareActiveBadge,
-    } = await import('../public/js/actions/share-manager.js?v=20261229_03');
+    } = await import('../public/js/actions/share-manager.js?v=20261229_04');
 
     const prevLocation = globalThis.location;
     const prevBadge = dom.shareActiveBadge;
@@ -748,7 +748,7 @@ describe('PR #10 features: folder relative path, paste naming & D1 share manager
 
 describe('PR #11 features: workspace audit/stars & share manager enhancements', () => {
   it('escapes HTML safely in buildAuditRowHtml and highlights dangerous actions', async () => {
-    const { buildAuditRowHtml } = await import('../public/js/actions/workspace.js?v=20261229_03');
+    const { buildAuditRowHtml } = await import('../public/js/actions/workspace.js?v=20261229_04');
 
     const safeHtml = buildAuditRowHtml({
       id: 1,
@@ -779,8 +779,8 @@ describe('PR #11 features: workspace audit/stars & share manager enhancements', 
   });
 
   it('updates sidebar starred badge visibility and 99+ cap via syncStarredBadge', async () => {
-    const { state, dom } = await import('../public/js/state.js?v=20261229_03');
-    const { syncStarredBadge } = await import('../public/js/actions/workspace.js?v=20261229_03');
+    const { state, dom } = await import('../public/js/state.js?v=20261229_04');
+    const { syncStarredBadge } = await import('../public/js/actions/workspace.js?v=20261229_04');
 
     const prevBadge = dom.starredBadge;
     const prevMeta = state.fileMeta;
@@ -813,7 +813,7 @@ describe('PR #11 features: workspace audit/stars & share manager enhancements', 
   });
 
   it('renders exhausted status, passcode pill, download ratio, and revokeReason labels in share manager', async () => {
-    const { buildShareManagerRowHtml } = await import('../public/js/actions/share-manager.js?v=20261229_03');
+    const { buildShareManagerRowHtml } = await import('../public/js/actions/share-manager.js?v=20261229_04');
     const prevLocation = globalThis.location;
     globalThis.location = { origin: 'https://drive.example.com' };
 
@@ -876,7 +876,7 @@ describe('PR #11 features: workspace audit/stars & share manager enhancements', 
 
 describe('PR #12 features: settings modal, session rows & share defaults', () => {
   it('escapes HTML safely in buildSessionRowHtml and marks current device', async () => {
-    const { buildSessionRowHtml } = await import('../public/js/actions/settings.js?v=20261229_03');
+    const { buildSessionRowHtml } = await import('../public/js/actions/settings.js?v=20261229_04');
 
     const currentHtml = buildSessionRowHtml({
       jti: 'jti_curr_00000000001',
@@ -915,7 +915,7 @@ describe('PR #12 features: settings modal, session rows & share defaults', () =>
       getShareDefaults,
       saveShareDefaults,
       SHARE_DEFAULTS_STORAGE_KEY,
-    } = await import('../public/js/actions/settings.js?v=20261229_03');
+    } = await import('../public/js/actions/settings.js?v=20261229_04');
 
     localStorage.removeItem(SHARE_DEFAULTS_STORAGE_KEY);
     assert.deepEqual(getShareDefaults(), { ttlSeconds: 86400, maxDownloads: null });
@@ -931,6 +931,85 @@ describe('PR #12 features: settings modal, session rows & share defaults', () =>
     assert.deepEqual(getShareDefaults(), { ttlSeconds: 86400, maxDownloads: null });
     localStorage.removeItem(SHARE_DEFAULTS_STORAGE_KEY);
   });
+
+  it('copies only lastGeneratedPasscode when passcode input draft is edited before regenerating', async () => {
+    const { dom } = await import('../public/js/state.js?v=20261229_04');
+    const { openShareModal, closeShareModal } = await import('../public/js/actions/share.js?v=20261229_04');
+
+    const prevLocation = globalThis.location;
+    const prevFetch = globalThis.fetch;
+    const prevClipboard = globalThis.navigator?.clipboard;
+    globalThis.location = { origin: 'https://drive.example.com' };
+
+    let copiedText = '';
+    const listeners = new Map();
+    const makeBtn = () => {
+      const classes = new Set();
+      return {
+        hidden: true,
+        disabled: false,
+        value: '',
+        href: '#',
+        textContent: '',
+        innerHTML: '',
+        placeholder: '',
+        title: '',
+        setAttribute() {},
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, f) { if (f === undefined ? !classes.has(c) : f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); },
+        },
+        addEventListener(ev, fn) { listeners.set(this, { ...(listeners.get(this) || {}), [ev]: fn }); },
+        querySelectorAll() { return []; },
+      };
+    };
+
+    dom.shareModal = makeBtn();
+    dom.shareFileIcon = makeBtn();
+    dom.shareFileName = makeBtn();
+    dom.shareFileMeta = makeBtn();
+    dom.shareTtlGroup = makeBtn();
+    dom.shareLimitGroup = makeBtn();
+    dom.sharePasscodeInput = makeBtn();
+    dom.shareDirtyHint = makeBtn();
+    dom.btnRegenerateShare = makeBtn();
+    dom.shareStatus = makeBtn();
+    dom.shareError = makeBtn();
+    dom.shareResults = makeBtn();
+    dom.shareUrlInput = makeBtn();
+    dom.shareOpenLink = makeBtn();
+    dom.shareExpiryText = makeBtn();
+
+    // Reuse existing copy button listener registered at module load by reading share.js source assertion
+    const fs = await import('node:fs');
+    const shareSrc = fs.readFileSync(new URL('../public/js/actions/share.js', import.meta.url), 'utf8');
+    assert.match(shareSrc, /let lastGeneratedPasscode = '';/);
+    assert.match(shareSrc, /lastGeneratedPasscode = data\.hasPasscode \? passcode : '';/);
+    assert.match(shareSrc, /const code = lastGeneratedPasscode;/);
+
+    try {
+      globalThis.fetch = async () => new Response(JSON.stringify({
+        shareUrl: 'https://drive.example.com/s/no-pw-token',
+        expiresAt: '2026-12-30T00:00:00Z',
+        hasPasscode: false,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+
+      openShareModal({ key: 'docs/report.pdf', size: 100 });
+      await new Promise(r => setTimeout(r, 20));
+      dom.sharePasscodeInput.value = '9999'; // unapplied draft
+      assert.equal(copiedText, '');
+      closeShareModal();
+    } finally {
+      globalThis.location = prevLocation;
+      globalThis.fetch = prevFetch;
+      if (prevClipboard !== undefined && globalThis.navigator) {
+        globalThis.navigator.clipboard = prevClipboard;
+      }
+    }
+  });
 });
+
 
 

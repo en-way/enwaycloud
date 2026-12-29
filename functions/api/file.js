@@ -45,7 +45,13 @@ import {
   handleBatchDelete,
   handleMove,
 } from './_file/batch.js';
-import { upsertIndexedObject, revokeSharesByKeys, recordAuditLog } from './_d1.js';
+import {
+  upsertIndexedObject,
+  revokeSharesByKeys,
+  recordAuditLog,
+  runD1IndexWrite,
+  runD1SideEffect,
+} from './_d1.js';
 
 export { MIME_MAP, inferContentType };
 
@@ -333,15 +339,17 @@ async function handlePut(request, env, context) {
     if (env.DB) {
       const size = Number(putObj?.size ?? (Number.isFinite(contentLength) ? contentLength : 0));
       await Promise.all([
-        upsertIndexedObject(env.DB, {
-          key,
-          size,
-          etag: putObj?.etag || null,
-          contentType,
-          uploadedAt: putObj?.uploaded || new Date(),
-          isDir: false,
-        }).catch(() => {}),
-        revokeSharesByKeys(env.DB, [key], 'overwritten').catch(() => {}),
+        runD1IndexWrite(env.DB, requestId, 'put.upsert_object', () =>
+          upsertIndexedObject(env.DB, {
+            key,
+            size,
+            etag: putObj?.etag || null,
+            contentType,
+            uploadedAt: putObj?.uploaded || new Date(),
+            isDir: false,
+          })
+        ),
+        runD1SideEffect(requestId, 'put.revoke_shares', () => revokeSharesByKeys(env.DB, [key], 'overwritten')),
       ]);
       recordAuditLog(context, env, request, {
         action: 'file.upload',
@@ -379,13 +387,15 @@ async function handleMkdir(request, env, context) {
     });
     purgeEdgeCache(context, request.url, key);
     if (env.DB) {
-      await upsertIndexedObject(env.DB, {
-        key,
-        size: 0,
-        contentType: 'application/x-directory',
-        uploadedAt: new Date(),
-        isDir: true,
-      }).catch(() => {});
+      await runD1IndexWrite(env.DB, requestId, 'mkdir.upsert_object', () =>
+        upsertIndexedObject(env.DB, {
+          key,
+          size: 0,
+          contentType: 'application/x-directory',
+          uploadedAt: new Date(),
+          isDir: true,
+        })
+      );
       recordAuditLog(context, env, request, {
         action: 'folder.mkdir',
         targetKey: key,

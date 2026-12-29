@@ -191,6 +191,69 @@ export function logStructured(level, event, fields = {}) {
 }
 
 /**
+ * 将 IPv6 归一化为 /64 前缀，防止攻击者轮换接口标识绕过限流或分裂审计指纹
+ * @param {string} rawIp
+ * @returns {string}
+ */
+export function normalizeIpForRateLimit(rawIp) {
+  let ip = String(rawIp || '').trim().toLowerCase();
+  if (!ip) return 'unknown';
+  const zoneIdx = ip.indexOf('%');
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
+  if (!ip.includes(':')) return ip;
+  const ipv4PortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
+  if (ipv4PortMatch) return ipv4PortMatch[1];
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon > 0 && ip.slice(lastColon + 1).includes('.')) {
+    const ipv4Tail = ip.slice(lastColon + 1);
+    const v6Prefix = ip.slice(0, lastColon);
+    const prefixParts = v6Prefix.split('::');
+    if (prefixParts.length <= 2) {
+      const hasDC = prefixParts.length === 2;
+      const head = prefixParts[0] ? prefixParts[0].split(':').filter(Boolean) : [];
+      const tail = hasDC ? (prefixParts[1] ? prefixParts[1].split(':').filter(Boolean) : []) : [];
+      const missing = hasDC ? 6 - head.length - tail.length : 0;
+      if (missing >= 0) {
+        const six = hasDC ? [...head, ...Array(missing).fill('0'), ...tail] : head;
+        if (
+          six.length === 6 &&
+          six.slice(0, 5).every(h => /^[0-9a-f]{1,4}$/.test(h) && parseInt(h, 16) === 0) &&
+          /^[0-9a-f]{1,4}$/.test(six[5]) &&
+          parseInt(six[5], 16) === 0xffff
+        ) {
+          return ipv4Tail;
+        }
+      }
+    }
+  }
+  const doubleColonParts = ip.split('::');
+  if (doubleColonParts.length > 2) return ip;
+  const hasDoubleColon = doubleColonParts.length === 2;
+  const [headPart = '', tailPart = ''] = doubleColonParts;
+  const head = headPart ? headPart.split(':').filter(Boolean) : [];
+  const tail = hasDoubleColon ? (tailPart ? tailPart.split(':').filter(Boolean) : []) : [];
+  const missing = hasDoubleColon ? 8 - head.length - tail.length : 0;
+  if (missing < 0) return ip;
+  const full = hasDoubleColon
+    ? [...head, ...Array(missing).fill('0'), ...tail]
+    : head;
+  if (full.length !== 8) return ip;
+  if (
+    full.slice(0, 5).every(h => /^[0-9a-f]{1,4}$/.test(h) && parseInt(h, 16) === 0) &&
+    /^[0-9a-f]{1,4}$/.test(full[5]) &&
+    parseInt(full[5], 16) === 0xffff &&
+    /^[0-9a-f]{1,4}$/.test(full[6]) &&
+    /^[0-9a-f]{1,4}$/.test(full[7])
+  ) {
+    const hi = parseInt(full[6], 16);
+    const lo = parseInt(full[7], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  const prefix = full.slice(0, 4).map(h => h.padStart(4, '0')).join(':');
+  return `${prefix}::/64`;
+}
+
+/**
  * 构造 JSON 响应（默认禁止缓存）
  * @param {object} data
  * @param {number} status

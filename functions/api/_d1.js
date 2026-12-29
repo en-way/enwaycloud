@@ -9,18 +9,55 @@
  *   - 操作审计日志（自动裁剪 30 天 / 500 条）
  */
 
-import { logStructured } from './_utils.js';
+import { logStructured, normalizeIpForRateLimit } from './_utils.js';
 
 const encoder = new TextEncoder();
 const SQL_CHUNK_SIZE = 50; // 严格低于 D1 单条 SQL 100 绑定参数上限
 const AUDIT_MAX_ROWS = 500;
 const AUDIT_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
+const REVOKED_SESSION_GRACE_SECONDS = 24 * 60 * 60;
 
 export const SHARE_PASSCODE_RE = /^[A-Za-z0-9]{4,6}$/;
 export const MAX_FILE_NOTE_LENGTH = 500;
 
 function nowSec() {
   return Math.floor(Date.now() / 1000);
+}
+
+/**
+ * 统一执行非索引类 D1 副作用，失败时输出结构化 warn 日志而非静默吞错
+ */
+export async function runD1SideEffect(requestId, label, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    logStructured('warn', 'd1.side_effect_failed', {
+      requestId: requestId || '',
+      label,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return null;
+  }
+}
+
+/**
+ * 统一执行 D1 objects 索引写入；若失败则记录 warn 日志并重置 index_complete='0'，
+ * 确保后续列表查询与 POST /api/share 自动回源 R2，绝不长期读取陈旧索引
+ */
+export async function runD1IndexWrite(db, requestId, label, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    logStructured('warn', 'd1.index_write_failed', {
+      requestId: requestId || '',
+      label,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    if (db) {
+      await markObjectIndexState(db, { complete: false }).catch(() => {});
+    }
+    return null;
+  }
 }
 
 function escapeSqlLike(str) {
@@ -45,7 +82,7 @@ export async function hashIpOrRateKey(scope, ip, env) {
 export async function hashClientIp(request, env) {
   const cfIp = (request?.headers?.get('CF-Connecting-IP') || '').trim();
   const xff = (request?.headers?.get('X-Forwarded-For') || '').split(',')[0].trim();
-  const ip = cfIp || xff || 'unknown';
+  const ip = normalizeIpForRateLimit(cfIp || xff || 'unknown');
   const secret = (env && (env.SESSION_SECRET || env.DRIVE_PASSWORD)) || 'enwaycloud';
   const digest = await crypto.subtle.digest(
     'SHA-256',
@@ -176,9 +213,17 @@ export async function upsertActiveSession(db, { jti, sessionVersion = 1, expires
   const ipMasked = maskClientIp(request);
   const location = getClientLocation(request);
   const ver = Number.isInteger(sessionVersion) && sessionVersion >= 1 ? sessionVersion : 1;
-  const verb = ignoreConflict ? 'INSERT OR IGNORE' : 'INSERT OR REPLACE';
+  if (ignoreConflict) {
+    await db.prepare(
+      `INSERT OR IGNORE INTO active_sessions
+         (jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at, revoked_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL
+       WHERE NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE jti = ? AND expires_at > ?)`
+    ).bind(jti, ver, deviceLabel, browser, ipMasked, location, t, t, exp, jti, t).run();
+    return;
+  }
   await db.prepare(
-    `${verb} INTO active_sessions
+    `INSERT OR REPLACE INTO active_sessions
        (jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at, revoked_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`
   ).bind(jti, ver, deviceLabel, browser, ipMasked, location, t, t, exp).run();
@@ -200,7 +245,9 @@ export async function listActiveSessions(db, currentJti = '', sessionVersion = 1
   if (!db) return [];
   const t = nowSec();
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50));
-  await db.prepare('DELETE FROM active_sessions WHERE expires_at <= ?').bind(t).run();
+  await db.prepare(
+    'DELETE FROM active_sessions WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at < ?)'
+  ).bind(t, t - REVOKED_SESSION_GRACE_SECONDS).run();
   const res = await db.prepare(
     `SELECT jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at
      FROM active_sessions
@@ -461,8 +508,30 @@ export async function upsertIndexedObjectsBatch(db, items, syncToken = null) {
   }
 }
 
-export async function deleteOrphanIndexedObjects(db, syncToken) {
+export async function setIndexSyncStartedAt(db, startedAtSec) {
+  if (!db) return;
+  const t = nowSec();
+  await db.prepare(
+    `INSERT INTO app_meta (key, value, updated_at) VALUES ('index_sync_started_at', ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).bind(String(Math.floor(Number(startedAtSec) || t)), t).run();
+}
+
+export async function getIndexSyncStartedAt(db) {
+  if (!db) return 0;
+  const row = await db.prepare("SELECT value FROM app_meta WHERE key = 'index_sync_started_at'").first();
+  const v = Number(row?.value || 0);
+  return Number.isFinite(v) && v > 0 ? Math.floor(v) : 0;
+}
+
+export async function deleteOrphanIndexedObjects(db, syncToken, safeBeforeIso = null) {
   if (!db || !syncToken) return 0;
+  if (safeBeforeIso) {
+    const res = await db.prepare(
+      'DELETE FROM objects WHERE (sync_token IS NULL OR sync_token != ?) AND (uploaded_at IS NULL OR uploaded_at < ?)'
+    ).bind(syncToken, safeBeforeIso).run();
+    return Number(res?.meta?.changes ?? 0);
+  }
   const res = await db.prepare(
     'DELETE FROM objects WHERE sync_token IS NULL OR sync_token != ?'
   ).bind(syncToken).run();
@@ -523,10 +592,12 @@ export async function queryAllIndexedObjects(db, limit = 5000) {
 export async function queryIndexedDir(db, prefix = '', limit = 1000) {
   const rowsRes = prefix
     ? await db.prepare(
-        "SELECT key, size, etag, uploaded_at FROM objects WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC LIMIT 5000"
+        "SELECT key, size, etag, uploaded_at FROM objects WHERE key LIKE ? ESCAPE '\\' ORDER BY key ASC LIMIT 5001"
       ).bind(`${escapeSqlLike(prefix)}%`).all()
-    : await db.prepare('SELECT key, size, etag, uploaded_at FROM objects ORDER BY key ASC LIMIT 5000').all();
-  const rows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+    : await db.prepare('SELECT key, size, etag, uploaded_at FROM objects ORDER BY key ASC LIMIT 5001').all();
+  const rawRows = Array.isArray(rowsRes?.results) ? rowsRes.results : [];
+  const queryTruncated = rawRows.length > 5000;
+  const rows = queryTruncated ? rawRows.slice(0, 5000) : rawRows;
   const folderSet = new Set();
   const files = [];
   for (const r of rows) {
@@ -550,7 +621,7 @@ export async function queryIndexedDir(db, prefix = '', limit = 1000) {
   return {
     folders,
     files: files.slice(0, limit),
-    truncated: files.length > limit,
+    truncated: queryTruncated || files.length > limit,
     cursor: null,
     prefix,
   };

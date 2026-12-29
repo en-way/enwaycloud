@@ -14,27 +14,27 @@ import {
   escapeHtml,
   renderSvgIcon,
   renderFileBadge,
-} from './config.js?v=20261229_03';
-import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20261229_03';
-import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20261229_03';
-import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20261229_03';
-import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20261229_03';
-import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20261229_03';
+} from './config.js?v=20261229_04';
+import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20261229_04';
+import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20261229_04';
+import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20261229_04';
+import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20261229_04';
+import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20261229_04';
 import {
   previewSession,
   runPreviewCleanup,
   cancelHeicPrefetch,
   isPreviewSessionActive,
   renderPreviewFallback,
-} from './preview/session.js?v=20261229_03';
-import { renderPdfPreview } from './preview/pdf.js?v=20261229_03';
-import { renderImageGallery } from './preview/image.js?v=20261229_03';
+} from './preview/session.js?v=20261229_04';
+import { renderPdfPreview } from './preview/pdf.js?v=20261229_04';
+import { renderImageGallery } from './preview/image.js?v=20261229_04';
 import {
   renderDocxPreview,
   renderExcelPreview,
   renderZipPreview,
   renderTextPreview,
-} from './preview/docs.js?v=20261229_03';
+} from './preview/docs.js?v=20261229_04';
 
 export { loadScript, loadHeicToModule, readZipEntryWithLimit, sanitizeDocxContainer };
 
