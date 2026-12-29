@@ -3,17 +3,17 @@
  * 单文件 D1 托管 HMAC v2 下载直链生成弹窗控制（支持有效期、下载次数限制与可选提取码）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_02';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_02';
-import { apiFetch, showToast } from '../api.js?v=20261229_02';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_03';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_03';
+import { apiFetch, showToast } from '../api.js?v=20261229_03';
 import {
   validateSameOriginShareUrl,
   copyShareText,
   formatShareTimeLocal,
-  refreshShareBadge,
   adjustShareActiveBadge,
   openShareManagerModal,
-} from './share-manager.js?v=20261229_02';
+} from './share-manager.js?v=20261229_03';
+import { getShareDefaults } from './settings.js?v=20261229_03';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
@@ -80,6 +80,15 @@ function setShareBusy(busy) {
   }
 }
 
+function setShareDirty(dirty) {
+  if (dom.shareDirtyHint) {
+    dom.shareDirtyHint.hidden = !dirty;
+  }
+  if (dom.btnRegenerateShare) {
+    dom.btnRegenerateShare.classList.toggle('is-dirty', Boolean(dirty));
+  }
+}
+
 async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDownloads) {
   if (activeShareAbortController) {
     try { activeShareAbortController.abort(); } catch (_) {}
@@ -101,6 +110,7 @@ async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDow
     dom.shareError.hidden = true;
     dom.shareError.textContent = '';
   }
+  setShareDirty(false);
   clearShareOutputFields('生成中...');
   setShareBusy(true);
 
@@ -145,7 +155,6 @@ async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDow
       dom.shareExpiryText.hidden = false;
     }
     adjustShareActiveBadge(1);
-    refreshShareBadge();
   } catch (err) {
     if (seq !== shareRequestSeq || err?.name === 'AbortError') return;
     clearShareOutputFields('暂未生成');
@@ -169,8 +178,9 @@ export function openShareModal(file) {
     return;
   }
   activeShareFile = file;
-  selectedTtl = DEFAULT_SHARE_TTL;
-  selectedMaxDownloads = null;
+  const defaults = getShareDefaults();
+  selectedTtl = defaults.ttlSeconds || DEFAULT_SHARE_TTL;
+  selectedMaxDownloads = defaults.maxDownloads ?? null;
   if (dom.sharePasscodeInput) {
     dom.sharePasscodeInput.value = '';
   }
@@ -186,6 +196,7 @@ export function openShareModal(file) {
   if (dom.shareFileMeta) {
     dom.shareFileMeta.textContent = formatSize(file.size);
   }
+  setShareDirty(false);
   clearShareOutputFields('生成中...');
   if (dom.shareError) dom.shareError.hidden = true;
 
@@ -202,6 +213,7 @@ export function closeShareModal() {
     activeShareAbortController = null;
   }
   activeShareFile = null;
+  setShareDirty(false);
   setShareBusy(false);
   closeOverlayModal(dom.shareModal);
 }
@@ -210,11 +222,10 @@ dom.shareTtlGroup?.addEventListener('click', e => {
   const btn = e.target.closest('[data-share-ttl]');
   if (!btn || !activeShareFile) return;
   const nextTtl = Number(btn.dataset.shareTtl);
-  const hasError = Boolean(dom.shareError && !dom.shareError.hidden);
-  if (!Number.isInteger(nextTtl) || (nextTtl === selectedTtl && !hasError)) return;
+  if (!Number.isInteger(nextTtl) || nextTtl === selectedTtl) return;
   selectedTtl = nextTtl;
   syncTtlButtons();
-  generateShareLink(activeShareFile, selectedTtl, selectedMaxDownloads);
+  setShareDirty(true);
 });
 
 dom.shareLimitGroup?.addEventListener('click', e => {
@@ -223,9 +234,15 @@ dom.shareLimitGroup?.addEventListener('click', e => {
   const raw = btn.dataset.shareLimit;
   const nextLimit = raw === '' ? null : Number(raw);
   if (nextLimit !== null && (!Number.isInteger(nextLimit) || nextLimit < 1)) return;
+  if (nextLimit === selectedMaxDownloads) return;
   selectedMaxDownloads = nextLimit;
   syncMaxDownloadsButtons();
-  generateShareLink(activeShareFile, selectedTtl, selectedMaxDownloads);
+  setShareDirty(true);
+});
+
+dom.sharePasscodeInput?.addEventListener('input', () => {
+  if (!activeShareFile) return;
+  setShareDirty(true);
 });
 
 dom.btnRegenerateShare?.addEventListener('click', () => {

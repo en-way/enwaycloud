@@ -16,10 +16,10 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_02';
-import { state, dom, $, isModalVisible } from './state.js?v=20261229_02';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_02';
-import { optimisticAddFile } from './cache.js?v=20261229_02';
+} from './config.js?v=20261229_03';
+import { state, dom, $, isModalVisible } from './state.js?v=20261229_03';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_03';
+import { optimisticAddFile } from './cache.js?v=20261229_03';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_CHUNK_RETRIES = 2;
@@ -414,7 +414,7 @@ function isAnyModalBlockingPaste() {
     isModalVisible(dom.previewModal) ||
     isModalVisible(dom.shareModal) ||
     isModalVisible(dom.shareManagerModal) ||
-    isModalVisible(dom.auditModal) ||
+    isModalVisible(dom.settingsModal) ||
     isModalVisible(dom.noteModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||

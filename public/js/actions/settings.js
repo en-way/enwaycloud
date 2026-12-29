@@ -1,0 +1,411 @@
+/**
+ * public/js/actions/settings.js
+ * 统一设置弹窗（#settings-modal）：登录设备管理、操作日志、存储与索引、安全与默认分享配置
+ */
+
+import {
+  API,
+  formatSize,
+  escapeHtml,
+} from '../config.js?v=20261229_03';
+import {
+  state,
+  dom,
+  openOverlayModal,
+  closeOverlayModal,
+} from '../state.js?v=20261229_03';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_03';
+import {
+  loadAuditLogs,
+  handleClearAuditLogs,
+  triggerSyncR2Index,
+  triggerRevokeAllSessions,
+} from './workspace.js?v=20261229_03';
+
+export const SHARE_DEFAULTS_STORAGE_KEY = 'enwaycloud_share_defaults_v1';
+const ALLOWED_SHARE_TTLS = new Set([3600, 86400, 604800, 2592000]);
+const ALLOWED_SHARE_LIMITS = new Set([null, 1, 5, 10]);
+
+let settingsHandlers = {
+  onBeforeOpen: () => {},
+  onCurrentSessionRevoked: () => {},
+};
+
+export function registerSettingsHandlers(handlers) {
+  settingsHandlers = { ...settingsHandlers, ...handlers };
+}
+
+let activeTab = 'devices';
+let sessionsRequestSeq = 0;
+let indexStatusRequestSeq = 0;
+let sessionItems = [];
+let isRevokingOthers = false;
+let auditLoadedOnce = false;
+
+export function getShareDefaults() {
+  const fallback = { ttlSeconds: 86400, maxDownloads: null };
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(SHARE_DEFAULTS_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    const ttlSeconds = Number(parsed?.ttlSeconds);
+    const maxRaw = parsed?.maxDownloads;
+    const maxDownloads = (maxRaw === null || maxRaw === undefined || maxRaw === '') ? null : Number(maxRaw);
+    return {
+      ttlSeconds: ALLOWED_SHARE_TTLS.has(ttlSeconds) ? ttlSeconds : 86400,
+      maxDownloads: ALLOWED_SHARE_LIMITS.has(maxDownloads) ? maxDownloads : null,
+    };
+  } catch (_) {
+    return fallback;
+  }
+}
+
+export function saveShareDefaults({ ttlSeconds, maxDownloads }) {
+  const safeTtl = ALLOWED_SHARE_TTLS.has(Number(ttlSeconds)) ? Number(ttlSeconds) : 86400;
+  const normLimit = (maxDownloads === null || maxDownloads === undefined || maxDownloads === '') ? null : Number(maxDownloads);
+  const safeLimit = ALLOWED_SHARE_LIMITS.has(normLimit) ? normLimit : null;
+  const value = { ttlSeconds: safeTtl, maxDownloads: safeLimit };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SHARE_DEFAULTS_STORAGE_KEY, JSON.stringify(value));
+    }
+  } catch (_) {}
+  return value;
+}
+
+function formatSettingsTime(isoStr) {
+  if (!isoStr) return '—';
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return String(isoStr);
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getDeviceIconSvg(deviceLabel) {
+  const isMobile = /iPhone|Android 手机/i.test(deviceLabel || '');
+  const isTablet = /iPad|Android 平板/i.test(deviceLabel || '');
+  if (isMobile) {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+  }
+  if (isTablet) {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="20" x="4" y="2" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
+  }
+  return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+}
+
+export function buildSessionRowHtml(session) {
+  const isCurrent = Boolean(session.isCurrent);
+  const title = `${session.deviceLabel || '未知设备'} · ${session.browser || '未知浏览器'}`;
+  const metaParts = [];
+  if (session.location) metaParts.push(session.location);
+  if (session.ipMasked) metaParts.push(session.ipMasked);
+  const loginTime = formatSettingsTime(session.createdAt);
+  const seenTime = formatSettingsTime(session.lastSeenAt);
+
+  return `
+    <article class="settings-session-item ${isCurrent ? 'is-current' : ''}" data-session-jti="${escapeHtml(session.jti)}">
+      <div class="settings-session-main">
+        <div class="settings-session-icon" aria-hidden="true">${getDeviceIconSvg(session.deviceLabel)}</div>
+        <div class="settings-session-info">
+          <div class="settings-session-title-row">
+            <span class="settings-session-title">${escapeHtml(title)}</span>
+            ${isCurrent ? '<span class="settings-current-badge">当前设备</span>' : ''}
+          </div>
+          <div class="settings-session-meta">
+            ${metaParts.length > 0 ? `<span>${escapeHtml(metaParts.join(' · '))}</span>` : '<span>地区与 IP 未知</span>'}
+          </div>
+          <div class="settings-session-times">
+            <span>最近活跃 ${escapeHtml(seenTime)}</span>
+            <span>· 登录于 ${escapeHtml(loginTime)}</span>
+          </div>
+        </div>
+      </div>
+      <div class="settings-session-actions">
+        <button type="button" class="btn btn-danger-ghost btn-xs" data-session-action="kick" data-session-jti="${escapeHtml(session.jti)}" data-session-current="${isCurrent ? '1' : '0'}">${isCurrent ? '退出本机' : '下线'}</button>
+      </div>
+    </article>`;
+}
+
+function syncRevokeOthersButtons() {
+  const otherCount = sessionItems.filter(s => !s.isCurrent).length;
+  if (dom.btnSessionsRevokeOthers) {
+    dom.btnSessionsRevokeOthers.disabled = isRevokingOthers || otherCount === 0;
+  }
+  if (dom.btnSecurityRevokeOthers) {
+    dom.btnSecurityRevokeOthers.disabled = isRevokingOthers;
+  }
+}
+
+export async function loadActiveSessions() {
+  const seq = ++sessionsRequestSeq;
+  const epoch = state.authEpoch;
+  if (dom.sessionsStatus) {
+    dom.sessionsStatus.hidden = false;
+    dom.sessionsStatus.textContent = '正在加载已登录设备...';
+  }
+  if (dom.sessionsError) dom.sessionsError.hidden = true;
+  try {
+    const res = await apiFetch(`${API.meta}?action=sessions`);
+    if (seq !== sessionsRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    sessionItems = Array.isArray(data.sessions) ? data.sessions : [];
+    if (dom.settingsSessionVersion && data.sessionVersion) {
+      dom.settingsSessionVersion.textContent = `v${data.sessionVersion}`;
+    }
+    if (dom.sessionsList) {
+      dom.sessionsList.innerHTML = sessionItems.length === 0
+        ? '<div class="share-manager-empty"><p class="share-manager-empty-title">暂无活跃设备记录</p><p class="share-manager-empty-sub">当前会话会在下次请求后自动出现在列表中</p></div>'
+        : sessionItems.map(buildSessionRowHtml).join('');
+    }
+    if (dom.sessionsSummary) {
+      dom.sessionsSummary.textContent = `共 ${sessionItems.length} 台活跃设备（最多显示最新 50 台）`;
+    }
+    syncRevokeOthersButtons();
+  } catch (err) {
+    if (seq !== sessionsRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
+    if (dom.sessionsError) {
+      dom.sessionsError.textContent = err?.message || '读取已登录设备失败';
+      dom.sessionsError.hidden = false;
+    }
+  } finally {
+    if (seq === sessionsRequestSeq && dom.sessionsStatus) {
+      dom.sessionsStatus.hidden = true;
+    }
+  }
+}
+
+async function handleKickSession(jti, isCurrent) {
+  if (!jti) return;
+  const reqEpoch = state.authEpoch;
+  const target = sessionItems.find(s => s.jti === jti);
+  const label = target ? `${target.deviceLabel} · ${target.browser}` : '该设备';
+  const confirmed = await showConfirm(
+    isCurrent ? '退出当前设备？' : `下线「${label}」？`,
+    isCurrent
+      ? '将立即撤销当前浏览器的登录状态并跳转回登录页。'
+      : '该设备下次访问任意接口时将立即失效并退回登录页。',
+    { okText: isCurrent ? '确认退出' : '确认下线', variant: 'danger' }
+  );
+  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+
+  try {
+    const res = await apiFetch(`${API.meta}?action=session&jti=${encodeURIComponent(jti)}`, {
+      method: 'DELETE',
+    });
+    if (reqEpoch !== state.authEpoch) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (data.isCurrent || isCurrent) {
+      showToast('已退出当前设备', 'success');
+      settingsHandlers.onCurrentSessionRevoked?.();
+      return;
+    }
+    showToast(`已下线「${label}」`, 'success');
+    loadActiveSessions();
+  } catch (err) {
+    if (reqEpoch !== state.authEpoch) return;
+    showToast(err?.message || '下线失败，请稍后重试', 'error');
+  }
+}
+
+export async function handleRevokeOtherSessions() {
+  if (isRevokingOthers) return;
+  const reqEpoch = state.authEpoch;
+  const confirmed = await showConfirm(
+    '下线其他全部设备？',
+    '将立即踢下线除当前浏览器之外的所有已登录设备，当前设备保持登录状态。',
+    { okText: '下线其他设备', variant: 'danger' }
+  );
+  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+
+  isRevokingOthers = true;
+  syncRevokeOthersButtons();
+  try {
+    const res = await apiFetch(`${API.meta}?action=revokeOthers`, { method: 'POST' });
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const count = Number(data.revokedCount ?? 0);
+    showToast(count > 0 ? `已下线其他 ${count} 台设备` : '没有其他需要下线的设备', 'success');
+    loadActiveSessions();
+  } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    showToast(err?.message || '操作失败，请稍后重试', 'error');
+  } finally {
+    isRevokingOthers = false;
+    syncRevokeOthersButtons();
+  }
+}
+
+export async function loadIndexStatus() {
+  const seq = ++indexStatusRequestSeq;
+  const epoch = state.authEpoch;
+  if (dom.indexStatusError) dom.indexStatusError.hidden = true;
+  try {
+    const res = await apiFetch(`${API.meta}?action=indexStatus`);
+    if (seq !== indexStatusRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (dom.indexStatusComplete) {
+      dom.indexStatusComplete.textContent = data.complete ? '完整（已启用 0 Class A 读取）' : '未完成（首次扫描自动回填）';
+      dom.indexStatusComplete.classList.toggle('is-ok', Boolean(data.complete));
+    }
+    if (dom.indexStatusCount) dom.indexStatusCount.textContent = `${Number(data.objectCount || 0)} 项`;
+    if (dom.indexStatusSize) dom.indexStatusSize.textContent = formatSize(Number(data.totalSize || 0));
+    if (dom.indexStatusSyncedAt) {
+      dom.indexStatusSyncedAt.textContent = data.syncedAt > 0
+        ? formatSettingsTime(new Date(Number(data.syncedAt) * 1000).toISOString())
+        : '尚未手动同步';
+    }
+  } catch (err) {
+    if (seq !== indexStatusRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
+    if (dom.indexStatusError) {
+      dom.indexStatusError.textContent = err?.message || '读取索引状态失败';
+      dom.indexStatusError.hidden = false;
+    }
+  }
+}
+
+function syncShareDefaultButtons() {
+  const defaults = getShareDefaults();
+  dom.defaultShareTtlGroup?.querySelectorAll('[data-default-share-ttl]').forEach(btn => {
+    const active = Number(btn.dataset.defaultShareTtl) === defaults.ttlSeconds;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+  dom.defaultShareLimitGroup?.querySelectorAll('[data-default-share-limit]').forEach(btn => {
+    const raw = btn.dataset.defaultShareLimit;
+    const val = raw === '' ? null : Number(raw);
+    const active = val === defaults.maxDownloads;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
+}
+
+export function switchSettingsTab(tabName) {
+  const valid = ['devices', 'audit', 'storage', 'security'];
+  const target = valid.includes(tabName) ? tabName : 'devices';
+  activeTab = target;
+
+  dom.settingsTabs?.querySelectorAll('[data-settings-tab]').forEach(btn => {
+    const isActive = btn.dataset.settingsTab === target;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-selected', String(isActive));
+  });
+
+  const panelMap = {
+    devices: dom.settingsPanelDevices,
+    audit: dom.settingsPanelAudit,
+    storage: dom.settingsPanelStorage,
+    security: dom.settingsPanelSecurity,
+  };
+  for (const [k, el] of Object.entries(panelMap)) {
+    if (el) el.hidden = k !== target;
+  }
+
+  if (target === 'devices') {
+    loadActiveSessions();
+  } else if (target === 'audit') {
+    if (!auditLoadedOnce) {
+      auditLoadedOnce = true;
+      loadAuditLogs();
+    }
+  } else if (target === 'storage') {
+    loadIndexStatus();
+  } else if (target === 'security') {
+    syncShareDefaultButtons();
+  }
+}
+
+export function openSettingsModal(initialTab = 'devices') {
+  settingsHandlers.onBeforeOpen?.();
+  auditLoadedOnce = false;
+  syncShareDefaultButtons();
+  openOverlayModal(dom.settingsModal);
+  switchSettingsTab(initialTab);
+}
+
+export function closeSettingsModal() {
+  sessionsRequestSeq++;
+  indexStatusRequestSeq++;
+  closeOverlayModal(dom.settingsModal);
+}
+
+dom.btnOpenSettingsModal?.addEventListener('click', () => openSettingsModal('devices'));
+dom.btnSettingsClose?.addEventListener('click', closeSettingsModal);
+dom.btnSettingsDone?.addEventListener('click', closeSettingsModal);
+dom.settingsModal?.addEventListener('click', e => {
+  if (e.target === dom.settingsModal) closeSettingsModal();
+});
+
+dom.settingsTabs?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-settings-tab]');
+  if (btn?.dataset.settingsTab) switchSettingsTab(btn.dataset.settingsTab);
+});
+
+dom.btnSessionsRefresh?.addEventListener('click', loadActiveSessions);
+dom.btnSessionsRevokeOthers?.addEventListener('click', handleRevokeOtherSessions);
+dom.btnSecurityRevokeOthers?.addEventListener('click', handleRevokeOtherSessions);
+
+dom.sessionsList?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-session-action="kick"]');
+  if (!btn) return;
+  handleKickSession(btn.dataset.sessionJti, btn.dataset.sessionCurrent === '1');
+});
+
+dom.btnAuditRefresh?.addEventListener('click', loadAuditLogs);
+dom.btnAuditClear?.addEventListener('click', handleClearAuditLogs);
+
+dom.btnSyncR2Index?.addEventListener('click', async () => {
+  await triggerSyncR2Index();
+  if (activeTab === 'storage' && dom.settingsModal && !dom.settingsModal.hidden) {
+    loadIndexStatus();
+  }
+});
+dom.btnIndexStatusRefresh?.addEventListener('click', loadIndexStatus);
+
+dom.btnRevokeAllSessions?.addEventListener('click', triggerRevokeAllSessions);
+
+dom.defaultShareTtlGroup?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-default-share-ttl]');
+  if (!btn) return;
+  const ttlSeconds = Number(btn.dataset.defaultShareTtl);
+  const current = getShareDefaults();
+  saveShareDefaults({ ttlSeconds, maxDownloads: current.maxDownloads });
+  syncShareDefaultButtons();
+  showToast('已更新默认分享有效期', 'success', 1600);
+});
+
+dom.defaultShareLimitGroup?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-default-share-limit]');
+  if (!btn) return;
+  const raw = btn.dataset.defaultShareLimit;
+  const maxDownloads = raw === '' ? null : Number(raw);
+  const current = getShareDefaults();
+  saveShareDefaults({ ttlSeconds: current.ttlSeconds, maxDownloads });
+  syncShareDefaultButtons();
+  showToast('已更新默认下载次数限制', 'success', 1600);
+});
+
+dom.btnResetShareDefaults?.addEventListener('click', () => {
+  saveShareDefaults({ ttlSeconds: 86400, maxDownloads: null });
+  syncShareDefaultButtons();
+  showToast('已恢复默认分享配置', 'success', 1600);
+});
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('auth:logout', () => {
+    sessionsRequestSeq++;
+    indexStatusRequestSeq++;
+    sessionItems = [];
+    auditLoadedOnce = false;
+    if (dom.sessionsList) dom.sessionsList.innerHTML = '';
+  });
+}

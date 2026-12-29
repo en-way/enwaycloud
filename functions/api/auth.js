@@ -11,7 +11,7 @@
 import {
   jsonResponse,
   timingSafeEqualStr,
-  signSessionToken,
+  signSessionTokenWithDetails,
   verifySessionTokenDetails,
   parseCookie,
   buildSessionCookie,
@@ -24,6 +24,7 @@ import {
   getCurrentSessionVersion,
   bumpSessionVersion,
   revokeSessionJti,
+  upsertActiveSession,
   hashIpOrRateKey,
   readRateLimit,
   incrementRateLimit,
@@ -306,7 +307,15 @@ export async function onRequestPost(context) {
   }
 
   const sessionVersion = env.DB ? await getCurrentSessionVersion(env.DB).catch(() => 1) : 1;
-  const token = await signSessionToken(env, DEFAULT_SESSION_TTL, sessionVersion);
+  const { token, jti, ver, exp } = await signSessionTokenWithDetails(env, DEFAULT_SESSION_TTL, sessionVersion);
+  if (env.DB) {
+    await upsertActiveSession(env.DB, {
+      jti,
+      sessionVersion: ver,
+      expiresAt: exp,
+      request,
+    }).catch(() => {});
+  }
   recordAuditLog(context, env, request, { action: 'auth.login_ok', detail: '密码登录成功' });
   return jsonResponse(
     { ok: true, message: '登录成功' },

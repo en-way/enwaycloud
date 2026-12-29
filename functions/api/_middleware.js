@@ -19,7 +19,12 @@ import {
   logStructured,
   SESSION_COOKIE_NAME,
 } from './_utils.js';
-import { getSessionCheck } from './_d1.js';
+import {
+  getSessionCheck,
+  upsertActiveSession,
+  touchActiveSession,
+  SESSION_TOUCH_INTERVAL_SECONDS,
+} from './_d1.js';
 
 function normalizeOrigin(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -157,6 +162,22 @@ export async function onRequest(context) {
           if (!check.revoked && details.ver === check.sessionVersion) {
             isAuthenticated = true;
             sessionDetails = details;
+            const nowSec = Math.floor(Date.now() / 1000);
+            let bgTask = null;
+            if (!check.hasSessionRow) {
+              bgTask = upsertActiveSession(env.DB, {
+                jti: details.jti,
+                sessionVersion: details.ver,
+                expiresAt: details.exp,
+                request,
+                ignoreConflict: true,
+              }).catch(() => {});
+            } else if (check.lastSeenAt === null || (nowSec - check.lastSeenAt) >= SESSION_TOUCH_INTERVAL_SECONDS) {
+              bgTask = touchActiveSession(env.DB, details.jti, request).catch(() => {});
+            }
+            if (bgTask && typeof context.waitUntil === 'function') {
+              context.waitUntil(bgTask);
+            }
           }
         } catch (err) {
           logStructured('error', 'auth.session_check_failed', {
