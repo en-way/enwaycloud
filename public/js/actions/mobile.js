@@ -3,10 +3,10 @@
  * 手机端 FAB 快捷菜单与单项 Bottom Sheet 控制
  */
 
-import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_01';
-import { state, dom, syncBodyScrollLock } from '../state.js?v=20261229_01';
-import { getFolderStats } from '../cache.js?v=20261229_01';
-import { formatFolderMeta } from '../ui.js?v=20261229_01';
+import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_02';
+import { state, dom, syncBodyScrollLock } from '../state.js?v=20261229_02';
+import { getFolderStats } from '../cache.js?v=20261229_02';
+import { formatFolderMeta } from '../ui.js?v=20261229_02';
 
 let mobileHandlers = {
   onOpenMkdir: () => {},
@@ -127,6 +127,16 @@ export function openRowSheet(entry) {
   }
   if (dom.sheetBtnShare) {
     dom.sheetBtnShare.hidden = isFolder;
+  }
+  if (dom.sheetBtnStar) {
+    dom.sheetBtnStar.hidden = isFolder;
+    const starLabel = dom.sheetBtnStar.querySelector('span');
+    if (starLabel) {
+      starLabel.textContent = state.fileMeta?.get(entry.key)?.starred ? '取消收藏' : '收藏星标';
+    }
+  }
+  if (dom.sheetBtnNote) {
+    dom.sheetBtnNote.hidden = isFolder;
   }
   const previewLabel = dom.sheetBtnPreview?.querySelector('span');
   if (previewLabel) {

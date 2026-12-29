@@ -9,25 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_01';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_01';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_01';
+} from './config.js?v=20261229_02';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_02';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_02';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261229_01';
+} from './cache.js?v=20261229_02';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20261229_01';
+} from './ui.js?v=20261229_02';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261229_01';
+} from './actions/zip.js?v=20261229_02';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -36,17 +36,28 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261229_01';
+} from './actions/mobile.js?v=20261229_02';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261229_01';
+} from './actions/share.js?v=20261229_02';
 import {
   openShareManagerModal,
   closeShareManagerModal,
   refreshShareBadge,
   registerShareManagerHandlers,
-} from './actions/share-manager.js?v=20261229_01';
+} from './actions/share-manager.js?v=20261229_02';
+import {
+  loadFileMetaMap,
+  toggleFileStar,
+  openNoteModal,
+  closeNoteModal,
+  openAuditModal,
+  closeAuditModal,
+  moveFileMetaEntries,
+  removeFileMetaEntries,
+  registerWorkspaceHandlers,
+} from './actions/workspace.js?v=20261229_02';
 
 export {
   deduplicateSelectedKeys,
@@ -65,6 +76,13 @@ export {
   closeShareManagerModal,
   refreshShareBadge,
   registerShareManagerHandlers,
+  loadFileMetaMap,
+  toggleFileStar,
+  openNoteModal,
+  closeNoteModal,
+  openAuditModal,
+  closeAuditModal,
+  registerWorkspaceHandlers,
 };
 
 let actionNavHandlers = {
@@ -257,6 +275,7 @@ export async function deleteSelected(explicitKeys = null) {
 
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast(`成功删除 ${totalDeleted} 个对象`, 'success');
+    removeFileMetaEntries(deletedKeysSoFar);
     optimisticRemoveItems(deletedKeysSoFar);
   } catch (err) {
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
@@ -449,6 +468,7 @@ async function submitRename(e) {
     const succeededResults = results.filter(r => r.success);
 
     if (failedResults.length === 0) {
+      moveFileMetaEntries([{ from: key, to: toKey }]);
       optimisticMoveItems([{ from: key, to: toKey, isFolder }]);
       showToast('重命名成功', 'success');
     } else {
@@ -456,6 +476,7 @@ async function submitRename(e) {
         .filter(r => r.from && r.to)
         .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/'), exactOnly: true }));
       if (exactMappings.length > 0) {
+        moveFileMetaEntries(exactMappings);
         optimisticMoveItems(exactMappings);
       }
       showToast(`部分项目重命名失败（成功 ${succeededResults.length} 项，失败 ${failedResults.length} 项）`, 'warning');
@@ -692,6 +713,7 @@ async function submitMove() {
 
     if (failedResults.length === 0) {
       if (mappings.length > 0) {
+        moveFileMetaEntries(mappings);
         optimisticMoveItems(mappings);
       }
       showToast(`成功移动 ${mappings.length} 个项目`, 'success');
@@ -701,6 +723,7 @@ async function submitMove() {
         .filter(r => r.from && r.to)
         .map(r => ({ from: r.from, to: r.to, isFolder: r.from.endsWith('/'), exactOnly: true }));
       if (exactMappings.length > 0) {
+        moveFileMetaEntries(exactMappings);
         optimisticMoveItems(exactMappings);
       }
       showToast(`部分项目移动失败（成功 ${succeededResults.length} 项，失败 ${failedResults.length} 项）`, 'warning');
@@ -747,6 +770,16 @@ export async function runSingleItemAction(action, key, providedEntry = null) {
         downloadSelectionAsZip([entry.key]);
       } else {
         downloadFile(entry.key);
+      }
+      break;
+    case 'star':
+      if (!entry.isFolder) {
+        await toggleFileStar(entry.key);
+      }
+      break;
+    case 'note':
+      if (!entry.isFolder) {
+        openNoteModal(entry.key);
       }
       break;
     case 'share':

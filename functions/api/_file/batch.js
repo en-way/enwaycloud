@@ -13,6 +13,14 @@ import {
   purgeEdgeCache,
   listAllUnderPrefix,
 } from './common.js';
+import {
+  deleteIndexedObjects,
+  moveIndexedObjects,
+  deleteFileMeta,
+  moveFileMeta,
+  revokeSharesByKeys,
+  recordAuditLog,
+} from '../_d1.js';
 
 const MAX_EXPANDED_MOVE_ITEMS = 6; // 与前端 MOVE_BATCH_SIZE 对齐，防止 expandFolder 在 Workers Free 上突破 50 子请求上限
 
@@ -41,6 +49,17 @@ export async function handleDelete(request, env, context) {
 
     await env.R2_BUCKET.delete(key);
     purgeEdgeCache(context, request.url, key);
+    if (env.DB) {
+      await Promise.all([
+        deleteIndexedObjects(env.DB, [key]).catch(() => {}),
+        deleteFileMeta(env.DB, [key]).catch(() => {}),
+        revokeSharesByKeys(env.DB, [key], 'deleted').catch(() => {}),
+      ]);
+      recordAuditLog(context, env, request, {
+        action: 'file.delete',
+        targetKey: key,
+      });
+    }
     return jsonResponse({ success: true, key, message: '删除成功' });
   } catch (err) {
     logStructured('error', 'file.delete_failed', {
@@ -155,6 +174,18 @@ export async function handleBatchDelete(request, env, context) {
 
     // 批量去重清理边缘缓存
     purgeEdgeCache(context, request.url, validKeys);
+    if (env.DB) {
+      await Promise.all([
+        deleteIndexedObjects(env.DB, validKeys).catch(() => {}),
+        deleteFileMeta(env.DB, validKeys).catch(() => {}),
+        revokeSharesByKeys(env.DB, validKeys, 'deleted').catch(() => {}),
+      ]);
+      recordAuditLog(context, env, request, {
+        action: 'file.batch_delete',
+        targetKey: validKeys[0] || '',
+        detail: `删除 ${validKeys.length} 项`,
+      });
+    }
 
     return jsonResponse({
       success: true,
@@ -425,6 +456,20 @@ export async function handleMove(request, env, context) {
       }
       if (affectedCacheKeys.length > 0) {
         purgeEdgeCache(context, request.url, affectedCacheKeys);
+      }
+      if (env.DB && copiedEntries.length > 0) {
+        const moveMappings = copiedEntries.map(e => ({ from: e.fromKey, to: e.toKey }));
+        const oldKeys = copiedEntries.map(e => e.fromKey);
+        await Promise.all([
+          moveIndexedObjects(env.DB, moveMappings).catch(() => {}),
+          moveFileMeta(env.DB, moveMappings).catch(() => {}),
+          revokeSharesByKeys(env.DB, oldKeys, 'moved').catch(() => {}),
+        ]);
+        recordAuditLog(context, env, request, {
+          action: 'file.move',
+          targetKey: `${moveMappings[0].from} → ${moveMappings[0].to}`,
+          detail: moveMappings.length > 1 ? `共 ${moveMappings.length} 项` : '',
+        });
       }
     }
 

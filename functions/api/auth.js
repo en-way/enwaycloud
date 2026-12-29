@@ -1,21 +1,35 @@
 /**
  * functions/api/auth.js
- * 会话鉴权接口（完全不调用 R2，0 Class A 消耗）
+ * 会话鉴权接口（0 R2 开销；启用 D1 全网强一致限流、真登出与一键下线全部设备）
  *
- * GET    /api/auth  → 轻量登录态探针（经 _middleware.js 校验通过后返回成功）
- * POST   /api/auth  → 校验密码并下发 HttpOnly HMAC-SHA256 会话 Cookie
- * DELETE /api/auth  → 清除会话 Cookie 安全登出
+ * GET    /api/auth                  → 轻量登录态探针
+ * POST   /api/auth                  → 校验密码并下发 HttpOnly HMAC-SHA256 v2 会话 Cookie
+ * POST   /api/auth?action=revokeAll → 递增全局 session_version，立即踢下线全部已登录设备
+ * DELETE /api/auth                  → 撤销当前会话 jti 并清除会话 Cookie
  */
 
 import {
   jsonResponse,
   timingSafeEqualStr,
   signSessionToken,
+  verifySessionTokenDetails,
+  parseCookie,
   buildSessionCookie,
   buildClearSessionCookie,
   readTextWithLimit,
   DEFAULT_SESSION_TTL,
+  SESSION_COOKIE_NAME,
 } from './_utils.js';
+import {
+  getCurrentSessionVersion,
+  bumpSessionVersion,
+  revokeSessionJti,
+  hashIpOrRateKey,
+  readRateLimit,
+  incrementRateLimit,
+  clearRateLimit,
+  recordAuditLog,
+} from './_d1.js';
 
 const MAX_AUTH_FAILURES = 8;
 const AUTH_WINDOW_SECONDS = 300; // 5 分钟滑动锁定窗口
@@ -30,14 +44,11 @@ const rlEncoder = new TextEncoder();
 export function normalizeIpForRateLimit(rawIp) {
   let ip = String(rawIp || '').trim().toLowerCase();
   if (!ip) return 'unknown';
-  // 剥离可能存在的 IPv6 zone ID（如 fe80::1%eth0）
   const zoneIdx = ip.indexOf('%');
   if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx);
-  // IPv4 或带端口 IPv4（如 1.2.3.4:8080）
   if (!ip.includes(':')) return ip;
   const ipv4PortMatch = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
   if (ipv4PortMatch) return ipv4PortMatch[1];
-  // IPv4-mapped IPv6 with dotted IPv4 tail (e.g. ::ffff:1.2.3.4 or 0:0:0:0:0:ffff:1.2.3.4)
   const lastColon = ip.lastIndexOf(':');
   if (lastColon > 0 && ip.slice(lastColon + 1).includes('.')) {
     const ipv4Tail = ip.slice(lastColon + 1);
@@ -73,7 +84,6 @@ export function normalizeIpForRateLimit(rawIp) {
     ? [...head, ...Array(missing).fill('0'), ...tail]
     : head;
   if (full.length !== 8) return ip;
-  // IPv4-mapped IPv6 in hex form (e.g. ::ffff:c000:0280 or 0:0:0:0:0:ffff:c000:0280)
   if (
     full.slice(0, 5).every(h => /^[0-9a-f]{1,4}$/.test(h) && parseInt(h, 16) === 0) &&
     /^[0-9a-f]{1,4}$/.test(full[5]) &&
@@ -97,7 +107,7 @@ function getClientIp(request) {
   return 'unknown';
 }
 
-async function buildRateLimitKey(request, env, ip) {
+async function buildCacheRateLimitKey(request, env, ip) {
   const secret = (env && (env.SESSION_SECRET || env.DRIVE_PASSWORD)) || 'enwaycloud';
   const digest = await crypto.subtle.digest(
     'SHA-256',
@@ -106,14 +116,13 @@ async function buildRateLimitKey(request, env, ip) {
   const hex = Array.from(new Uint8Array(digest).slice(0, 16))
     .map(b => b.toString(16).padStart(2, '0'))
     .join('');
-  // 必须使用当前真实请求 origin（归属 Cloudflare Zone/Pages 域名），否则 caches.default 会静默丢弃
   const u = new URL(request.url);
   u.pathname = `/__internal/rl/${hex}`;
   u.search = '';
   return new Request(u.toString(), { method: 'GET' });
 }
 
-async function readFailureState(cache, rlKey) {
+async function readCacheFailureState(cache, rlKey) {
   if (!cache) return { count: 0, resetAt: 0 };
   try {
     const cached = await cache.match(rlKey);
@@ -126,7 +135,7 @@ async function readFailureState(cache, rlKey) {
   return { count: 0, resetAt: 0 };
 }
 
-async function writeFailureState(cache, rlKey, count, resetAt) {
+async function writeCacheFailureState(cache, rlKey, count, resetAt) {
   if (!cache) return;
   try {
     const remainingSec = Math.max(1, Math.ceil((resetAt - Date.now()) / 1000));
@@ -148,13 +157,28 @@ export async function onRequestGet({ env }) {
   return jsonResponse({ ok: true, publicMode, message: 'Authenticated' }, 200);
 }
 
-async function recordAuthFailure(cache, rlKey, failState, env, emptyPassword = false) {
-  const now = Date.now();
-  const nextCount = (failState.resetAt > now ? failState.count : 0) + 1;
-  const nextResetAt = failState.resetAt > now ? failState.resetAt : (now + AUTH_WINDOW_SECONDS * 1000);
-  await writeFailureState(cache, rlKey, nextCount, nextResetAt);
+async function recordAuthFailure(context, request, env, cache, rlCacheKey, d1RateKey, failState, emptyPassword = false) {
+  let nextCount;
+  let nextResetAt;
+  if (env.DB) {
+    const updated = await incrementRateLimit(env.DB, d1RateKey, AUTH_WINDOW_SECONDS).catch(() => null);
+    if (updated) {
+      nextCount = updated.count;
+      nextResetAt = updated.resetAt;
+    }
+  }
+  if (nextCount === undefined) {
+    const now = Date.now();
+    nextCount = (failState.resetAt > now ? failState.count : 0) + 1;
+    nextResetAt = failState.resetAt > now ? failState.resetAt : (now + AUTH_WINDOW_SECONDS * 1000);
+    await writeCacheFailureState(cache, rlCacheKey, nextCount, nextResetAt);
+  }
 
-  // 失败渐进延时，拉高暴力破解成本（测试环境可通过 DISABLE_AUTH_DELAY='true' 跳过等待）
+  recordAuditLog(context, env, request, {
+    action: 'auth.login_fail',
+    detail: emptyPassword ? '空密码' : `失败次数 ${nextCount}/${MAX_AUTH_FAILURES}`,
+  });
+
   if (env.DISABLE_AUTH_DELAY !== 'true') {
     const delayMs = Math.min(1200, nextCount * 150);
     await new Promise(resolve => setTimeout(resolve, delayMs));
@@ -182,6 +206,29 @@ async function recordAuthFailure(cache, rlKey, failState, env, emptyPassword = f
 
 export async function onRequestPost(context) {
   const { request, env } = context;
+  const url = new URL(request.url);
+
+  // 一键下线全部设备（已经过 _middleware.js 会话鉴权保护）
+  if (url.searchParams.get('action') === 'revokeAll') {
+    if (!env.DB) {
+      return jsonResponse({ error: 'D1 数据库绑定 (DB) 未配置' }, 503);
+    }
+    try {
+      const nextVer = await bumpSessionVersion(env.DB);
+      recordAuditLog(context, env, request, {
+        action: 'auth.revoke_all',
+        detail: `会话版本升至 v${nextVer}`,
+      });
+      return jsonResponse(
+        { ok: true, sessionVersion: nextVer, message: '已下线全部设备，请重新登录' },
+        200,
+        { 'Set-Cookie': buildClearSessionCookie(request.url) }
+      );
+    } catch (_) {
+      return jsonResponse({ error: '操作失败，请稍后重试' }, 500);
+    }
+  }
+
   if (!env.DRIVE_PASSWORD) {
     if (env.ALLOW_PUBLIC_ACCESS === 'true') {
       return jsonResponse({ ok: true, publicMode: true, message: 'Public mode enabled' }, 200);
@@ -189,9 +236,18 @@ export async function onRequestPost(context) {
     return jsonResponse({ error: 'Service Unavailable', message: '服务端尚未完成访问密码配置' }, 503);
   }
 
+  const clientIp = getClientIp(request);
   const cache = typeof caches !== 'undefined' ? caches.default : null;
-  const rlKey = await buildRateLimitKey(request, env, getClientIp(request));
-  const failState = await readFailureState(cache, rlKey);
+  const rlCacheKey = env.DB ? null : await buildCacheRateLimitKey(request, env, clientIp);
+  const d1RateKey = env.DB ? await hashIpOrRateKey('auth', clientIp, env) : null;
+
+  let failState = { count: 0, resetAt: 0 };
+  if (env.DB) {
+    failState = await readRateLimit(env.DB, d1RateKey).catch(() => ({ count: 0, resetAt: 0 }));
+  } else {
+    failState = await readCacheFailureState(cache, rlCacheKey);
+  }
+
   if (failState.count >= MAX_AUTH_FAILURES && failState.resetAt > Date.now()) {
     const retryAfter = Math.max(1, Math.ceil((failState.resetAt - Date.now()) / 1000));
     const mins = Math.max(1, Math.ceil(retryAfter / 60));
@@ -235,21 +291,23 @@ export async function onRequestPost(context) {
 
   const password = typeof body.password === 'string' ? body.password : '';
   if (!password) {
-    return await recordAuthFailure(cache, rlKey, failState, env, true);
+    return await recordAuthFailure(context, request, env, cache, rlCacheKey, d1RateKey, failState, true);
   }
 
   const matched = await timingSafeEqualStr(password, env.DRIVE_PASSWORD);
   if (!matched) {
-    return await recordAuthFailure(cache, rlKey, failState, env, false);
+    return await recordAuthFailure(context, request, env, cache, rlCacheKey, d1RateKey, failState, false);
   }
 
-  if (cache) {
-    try {
-      await cache.delete(rlKey);
-    } catch (_) {}
+  if (env.DB) {
+    await clearRateLimit(env.DB, d1RateKey).catch(() => {});
+  } else if (cache) {
+    try { await cache.delete(rlCacheKey); } catch (_) {}
   }
 
-  const token = await signSessionToken(env, DEFAULT_SESSION_TTL);
+  const sessionVersion = env.DB ? await getCurrentSessionVersion(env.DB).catch(() => 1) : 1;
+  const token = await signSessionToken(env, DEFAULT_SESSION_TTL, sessionVersion);
+  recordAuditLog(context, env, request, { action: 'auth.login_ok', detail: '密码登录成功' });
   return jsonResponse(
     { ok: true, message: '登录成功' },
     200,
@@ -257,7 +315,18 @@ export async function onRequestPost(context) {
   );
 }
 
-export async function onRequestDelete({ request }) {
+export async function onRequestDelete(context) {
+  const { request, env } = context;
+  if (env.DB) {
+    const sessionToken = parseCookie(request, SESSION_COOKIE_NAME);
+    if (sessionToken) {
+      const details = await verifySessionTokenDetails(sessionToken, env);
+      if (details.ok) {
+        await revokeSessionJti(env.DB, details.jti, details.exp).catch(() => {});
+        recordAuditLog(context, env, request, { action: 'auth.logout', detail: '主动登出并撤销会话' });
+      }
+    }
+  }
   return jsonResponse(
     { ok: true, message: '已安全退出登录' },
     200,

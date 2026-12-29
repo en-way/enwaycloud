@@ -12,6 +12,7 @@ import {
   isPlainObject,
   purgeEdgeCache,
 } from './common.js';
+import { upsertIndexedObject, revokeSharesByKeys, recordAuditLog } from '../_d1.js';
 
 /**
  * POST /api/file?key=xxx&action=createMultipart
@@ -165,6 +166,25 @@ export async function handleCompleteMultipart(request, env, context) {
     const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(key, uploadId.trim());
     const object = await multipartUpload.complete(normalizedParts);
     purgeEdgeCache(context, request.url, key);
+    if (env.DB) {
+      const size = Number(object?.size ?? 0);
+      await Promise.all([
+        upsertIndexedObject(env.DB, {
+          key,
+          size,
+          etag: object?.etag || null,
+          contentType: inferContentType(key),
+          uploadedAt: object?.uploaded || new Date(),
+          isDir: false,
+        }).catch(() => {}),
+        revokeSharesByKeys(env.DB, [key], 'overwritten').catch(() => {}),
+      ]);
+      recordAuditLog(context, env, request, {
+        action: 'file.upload',
+        targetKey: key,
+        detail: `分片合并完成（${size} B）`,
+      });
+    }
 
     return jsonResponse({
       success: true,

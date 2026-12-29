@@ -1,14 +1,24 @@
 /**
  * functions/api/files.js
- * 处理文件目录列表查询 (集成全盘虚拟树单次扫描与 Cloudflare Edge 目录缓存)
+ * 处理文件目录列表查询（优先读取 D1 objects 索引 0 Class A；首次空库自动从 R2 回填；保留 Edge Cache 与 R2 降级）
  *
  * GET /api/files?prefix=folder/&cursor=xxx
  * GET /api/files?prefix=folder/&recursive=1 // 降级模式下按需递归展开目录文件（供文件夹 ZIP 打包）
- * GET /api/files?all=1                      // 全盘轻量虚拟树索引扫描 (整盘仅消耗 1 次 Class A)
+ * GET /api/files?all=1                      // 全盘轻量虚拟树索引（D1 索引就绪时 0 Class A，突破 1,000 对象上限）
+ * GET /api/files?q=关键词                    // 服务端 D1 全盘搜索（突破 1,000 对象上限）
  * GET /api/files?refresh=1                  // 强制穿透 Edge 缓存并刷新
  */
 
-import { validateAndNormalizeKey, jsonResponse, withHeaders, logStructured } from './_utils.js';
+import { validateAndNormalizeKey, jsonResponse, withHeaders, logStructured, toBase64Url } from './_utils.js';
+import {
+  getObjectIndexMeta,
+  queryAllIndexedObjects,
+  queryIndexedDir,
+  searchIndexedObjects,
+  upsertIndexedObjectsBatch,
+  deleteOrphanIndexedObjects,
+  markObjectIndexState,
+} from './_d1.js';
 
 const MAX_RECURSIVE_PAGES = 3; // 按需递归列表最多扫描 3 页（3000 对象），防止超深目录耗尽子请求配额
 
@@ -17,7 +27,6 @@ export async function onRequestGet(context) {
   const requestId = context?.data?.requestId || '';
 
   try {
-    // 校验 R2_BUCKET 绑定
     if (!env.R2_BUCKET) {
       return jsonResponse({ error: 'R2_BUCKET 绑定未配置' }, 500);
     }
@@ -26,6 +35,7 @@ export async function onRequestGet(context) {
     const isAll = url.searchParams.get('all') === '1';
     const isRecursive = url.searchParams.get('recursive') === '1';
     const isRefresh = url.searchParams.get('refresh') === '1';
+    const searchQuery = (url.searchParams.get('q') || '').trim();
     const prefixCheck = validateAndNormalizeKey(url.searchParams.get('prefix') || '', {
       allowDir: true,
       requireDir: true,
@@ -37,6 +47,93 @@ export async function onRequestGet(context) {
     const prefix = prefixCheck.key;
     const cursor = url.searchParams.get('cursor') || undefined;
     const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '1000', 10) || 1000, 1), 1000);
+
+    // 0. 服务端 D1 全盘搜索 (?q=)
+    if (searchQuery) {
+      if (!env.DB) {
+        return jsonResponse({ error: 'D1 数据库绑定 (DB) 未配置，暂不支持服务端搜索' }, 503);
+      }
+      const files = await searchIndexedObjects(env.DB, searchQuery, 200);
+      return jsonResponse({
+        query: searchQuery,
+        source: 'd1',
+        folders: [],
+        files,
+        truncated: files.length >= 200,
+      }, 200, { 'Cache-Control': 'private, no-cache' });
+    }
+
+    // 0.5 D1 文件元数据索引优先路径（0 R2 Class A，强一致，突破 1,000 对象天花板）
+    if (env.DB && !isRecursive && !cursor) {
+      try {
+        const indexMeta = await getObjectIndexMeta(env.DB);
+        if (indexMeta.complete) {
+          if (isAll) {
+            const d1Data = await queryAllIndexedObjects(env.DB, 5000);
+            return jsonResponse({
+              all: true,
+              source: 'd1',
+              objects: d1Data.objects,
+              totalSize: d1Data.totalSize,
+              totalCount: d1Data.totalCount,
+              indexSyncedAt: indexMeta.syncedAt,
+              truncated: d1Data.truncated,
+              cursor: null,
+            }, 200, { 'Cache-Control': 'private, no-cache' });
+          }
+          const dirData = await queryIndexedDir(env.DB, prefix, limit);
+          return jsonResponse({
+            ...dirData,
+            source: 'd1',
+            indexSyncedAt: indexMeta.syncedAt,
+          }, 200, { 'Cache-Control': 'private, no-cache' });
+        }
+
+        // 首次空库自动无缝回填（仅当整盘 <= 1,000 对象时一次完成；> 1,000 对象提示用户点击「同步 R2」）
+        if (isAll) {
+          const listed = await env.R2_BUCKET.list({ limit: 1000 });
+          const rawObjects = listed.objects || [];
+          const objects = rawObjects.map(obj => ({
+            key: obj.key,
+            size: obj.size,
+            uploaded: obj.uploaded ? obj.uploaded.toISOString() : null,
+            etag: obj.etag || null,
+          }));
+          const totalSize = rawObjects.reduce((sum, obj) => sum + (obj.size || 0), 0);
+          if (!listed.truncated) {
+            const syncToken = toBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+            const backfillTask = (async () => {
+              await upsertIndexedObjectsBatch(env.DB, rawObjects, syncToken);
+              await deleteOrphanIndexedObjects(env.DB, syncToken);
+              await markObjectIndexState(env.DB, { complete: true, syncedAt: Math.floor(Date.now() / 1000) });
+            })().catch(err => {
+              logStructured('warn', 'files.d1_backfill_failed', {
+                requestId,
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+            if (context && typeof context.waitUntil === 'function') {
+              context.waitUntil(backfillTask);
+            } else {
+              await backfillTask;
+            }
+          }
+          return jsonResponse({
+            all: true,
+            source: listed.truncated ? 'r2' : 'r2-backfill',
+            objects,
+            totalSize,
+            truncated: listed.truncated || false,
+            cursor: listed.truncated ? (listed.cursor || null) : null,
+          }, 200, { 'Cache-Control': 'private, no-cache' });
+        }
+      } catch (d1Err) {
+        logStructured('warn', 'files.d1_query_fallback', {
+          requestId,
+          error: d1Err instanceof Error ? d1Err.message : String(d1Err),
+        });
+      }
+    }
 
     // 1. Cloudflare Edge CDN 目录缓存检查（严格规范化缓存键，与 purgeEdgeCache 100% 对齐）
     const cache = typeof caches !== 'undefined' ? caches.default : null;

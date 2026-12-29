@@ -3,7 +3,7 @@
  * 全局应用状态、DOM 引用缓存与全盘虚拟树持久化读写
  */
 
-import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261229_01';
+import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261229_02';
 
 // 清理历史版本遗留在 localStorage 中的明文密码（安全迁移）
 try {
@@ -60,6 +60,7 @@ export const state = {
   activeSheetItem:     null,
   uploadPanelCollapsed: false,
   authEpoch:           0,
+  fileMeta:            new Map(),
 };
 
 export function saveVirtualTreeToStorage() {
@@ -100,8 +101,13 @@ export const dom = {
   typeNav:              $('type-nav'),
   typeNavHint:          $('type-nav-hint'),
   sidebarTree:          $('sidebar-tree'),
+  btnFilterStarred:     $('btn-filter-starred'),
+  starredBadge:         $('starred-badge'),
   btnOpenShareManager:  $('btn-open-share-manager'),
   shareActiveBadge:     $('share-active-badge'),
+  btnOpenAuditModal:    $('btn-open-audit-modal'),
+  btnSyncR2Index:       $('btn-sync-r2-index'),
+  btnRevokeAllSessions: $('btn-revoke-all-sessions'),
   breadcrumb:           $('breadcrumb'),
   storageBadge:         $('storage-badge'),
   storageBarSegments:   $('storage-bar-segments'),
@@ -178,6 +184,8 @@ export const dom = {
   sheetBtnPreview:      $('sheet-btn-preview'),
   sheetBtnDownload:     $('sheet-btn-download'),
   sheetBtnShare:        $('sheet-btn-share'),
+  sheetBtnStar:         $('sheet-btn-star'),
+  sheetBtnNote:         $('sheet-btn-note'),
   sheetBtnRename:       $('sheet-btn-rename'),
   sheetBtnMove:         $('sheet-btn-move'),
   sheetBtnDelete:       $('sheet-btn-delete'),
@@ -237,6 +245,9 @@ export const dom = {
   shareFileName:      $('share-file-name'),
   shareFileMeta:      $('share-file-meta'),
   shareTtlGroup:      $('share-ttl-group'),
+  shareLimitGroup:    $('share-limit-group'),
+  sharePasscodeInput: $('share-passcode-input'),
+  btnRegenerateShare: $('btn-regenerate-share'),
   shareStatus:        $('share-status'),
   shareError:         $('share-error'),
   shareResults:       $('share-results'),
@@ -258,6 +269,24 @@ export const dom = {
   btnShareManagerClose:     $('btn-share-manager-close'),
   btnShareManagerDone:      $('btn-share-manager-done'),
 
+  auditModal:         $('audit-modal'),
+  auditStatus:        $('audit-status'),
+  auditError:         $('audit-error'),
+  auditList:          $('audit-list'),
+  btnAuditRefresh:    $('btn-audit-refresh'),
+  btnAuditClear:      $('btn-audit-clear'),
+  btnAuditClose:      $('btn-audit-close'),
+  btnAuditDone:       $('btn-audit-done'),
+
+  noteModal:          $('note-modal'),
+  noteForm:           $('note-form'),
+  noteFileName:       $('note-file-name'),
+  noteInput:          $('note-input'),
+  noteError:          $('note-error'),
+  btnNoteCancel:      $('btn-note-cancel'),
+  btnNoteClose:       $('btn-note-close'),
+  btnNoteSubmit:      $('btn-note-submit'),
+
   toastContainer:     $('toast-container'),
 };
 
@@ -274,6 +303,8 @@ export function syncBodyScrollLock() {
     isModalVisible(dom.previewModal) ||
     isModalVisible(dom.shareModal) ||
     isModalVisible(dom.shareManagerModal) ||
+    isModalVisible(dom.auditModal) ||
+    isModalVisible(dom.noteModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||
     isModalVisible(dom.renameModal) ||

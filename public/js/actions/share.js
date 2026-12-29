@@ -1,11 +1,11 @@
 /**
  * public/js/actions/share.js
- * 单文件 D1 托管 HMAC v2 下载直链生成弹窗控制（单一链接、打开即下载、多档有效期、一键复制与跳转管理）
+ * 单文件 D1 托管 HMAC v2 下载直链生成弹窗控制（支持有效期、下载次数限制与可选提取码）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_01';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_01';
-import { apiFetch, showToast } from '../api.js?v=20261229_01';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_02';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20261229_02';
+import { apiFetch, showToast } from '../api.js?v=20261229_02';
 import {
   validateSameOriginShareUrl,
   copyShareText,
@@ -13,7 +13,7 @@ import {
   refreshShareBadge,
   adjustShareActiveBadge,
   openShareManagerModal,
-} from './share-manager.js?v=20261229_01';
+} from './share-manager.js?v=20261229_02';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
@@ -26,12 +26,23 @@ const DEFAULT_SHARE_TTL = 86400;
 
 let activeShareFile = null;
 let selectedTtl = DEFAULT_SHARE_TTL;
+let selectedMaxDownloads = null; // null = 不限
 let shareRequestSeq = 0;
 let activeShareAbortController = null;
 
 function syncTtlButtons() {
   dom.shareTtlGroup?.querySelectorAll('[data-share-ttl]').forEach(btn => {
     const isActive = Number(btn.dataset.shareTtl) === selectedTtl;
+    btn.classList.toggle('active', isActive);
+    btn.setAttribute('aria-pressed', String(isActive));
+  });
+}
+
+function syncMaxDownloadsButtons() {
+  dom.shareLimitGroup?.querySelectorAll('[data-share-limit]').forEach(btn => {
+    const raw = btn.dataset.shareLimit;
+    const val = raw === '' ? null : Number(raw);
+    const isActive = val === selectedMaxDownloads;
     btn.classList.toggle('active', isActive);
     btn.setAttribute('aria-pressed', String(isActive));
   });
@@ -64,15 +75,27 @@ function setShareBusy(busy) {
   if (dom.btnCopyShareUrl) {
     dom.btnCopyShareUrl.disabled = busy || !dom.shareUrlInput?.value;
   }
+  if (dom.btnRegenerateShare) {
+    dom.btnRegenerateShare.disabled = busy;
+  }
 }
 
-async function generateShareLink(file, ttlSeconds) {
+async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDownloads) {
   if (activeShareAbortController) {
     try { activeShareAbortController.abort(); } catch (_) {}
   }
   const abortController = new AbortController();
   activeShareAbortController = abortController;
   const seq = ++shareRequestSeq;
+
+  const passcode = String(dom.sharePasscodeInput?.value || '').trim();
+  if (passcode && !/^[A-Za-z0-9]{4,6}$/.test(passcode)) {
+    if (dom.shareError) {
+      dom.shareError.textContent = '提取码须为 4–6 位字母或数字（留空则无需提取码）';
+      dom.shareError.hidden = false;
+    }
+    return;
+  }
 
   if (dom.shareError) {
     dom.shareError.hidden = true;
@@ -89,6 +112,8 @@ async function generateShareLink(file, ttlSeconds) {
       body: JSON.stringify({
         key: file.key,
         ttlSeconds,
+        maxDownloads,
+        ...(passcode ? { passcode } : {}),
       }),
     });
     if (seq !== shareRequestSeq || abortController.signal.aborted) return;
@@ -113,7 +138,10 @@ async function generateShareLink(file, ttlSeconds) {
       dom.shareOpenLink.hidden = false;
     }
     if (dom.shareExpiryText) {
-      dom.shareExpiryText.textContent = `有效期至 ${formatShareTimeLocal(data.expiresAt)}`;
+      const parts = [`有效期至 ${formatShareTimeLocal(data.expiresAt)}`];
+      if (data.maxDownloads) parts.push(`限下载 ${data.maxDownloads} 次`);
+      if (data.hasPasscode) parts.push('需提取码');
+      dom.shareExpiryText.textContent = parts.join(' · ');
       dom.shareExpiryText.hidden = false;
     }
     adjustShareActiveBadge(1);
@@ -142,6 +170,10 @@ export function openShareModal(file) {
   }
   activeShareFile = file;
   selectedTtl = DEFAULT_SHARE_TTL;
+  selectedMaxDownloads = null;
+  if (dom.sharePasscodeInput) {
+    dom.sharePasscodeInput.value = '';
+  }
 
   const fileName = getFileName(file.key);
   if (dom.shareFileIcon) {
@@ -158,8 +190,9 @@ export function openShareModal(file) {
   if (dom.shareError) dom.shareError.hidden = true;
 
   syncTtlButtons();
+  syncMaxDownloadsButtons();
   openOverlayModal(dom.shareModal);
-  generateShareLink(file, selectedTtl);
+  generateShareLink(file, selectedTtl, selectedMaxDownloads);
 }
 
 export function closeShareModal() {
@@ -181,11 +214,30 @@ dom.shareTtlGroup?.addEventListener('click', e => {
   if (!Number.isInteger(nextTtl) || (nextTtl === selectedTtl && !hasError)) return;
   selectedTtl = nextTtl;
   syncTtlButtons();
-  generateShareLink(activeShareFile, selectedTtl);
+  generateShareLink(activeShareFile, selectedTtl, selectedMaxDownloads);
+});
+
+dom.shareLimitGroup?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-share-limit]');
+  if (!btn || !activeShareFile) return;
+  const raw = btn.dataset.shareLimit;
+  const nextLimit = raw === '' ? null : Number(raw);
+  if (nextLimit !== null && (!Number.isInteger(nextLimit) || nextLimit < 1)) return;
+  selectedMaxDownloads = nextLimit;
+  syncMaxDownloadsButtons();
+  generateShareLink(activeShareFile, selectedTtl, selectedMaxDownloads);
+});
+
+dom.btnRegenerateShare?.addEventListener('click', () => {
+  if (!activeShareFile) return;
+  generateShareLink(activeShareFile, selectedTtl, selectedMaxDownloads);
 });
 
 dom.btnCopyShareUrl?.addEventListener('click', () => {
-  copyShareText(dom.shareUrlInput?.value || '', '已复制下载链接', dom.shareUrlInput);
+  const url = dom.shareUrlInput?.value || '';
+  const code = String(dom.sharePasscodeInput?.value || '').trim();
+  const payload = code ? `下载链接：${url}\n提取码：${code}` : url;
+  copyShareText(payload, code ? '已复制链接与提取码' : '已复制下载链接', dom.shareUrlInput);
 });
 
 dom.btnOpenShareManagerFromModal?.addEventListener('click', () => {

@@ -14,10 +14,12 @@ import {
   jsonResponse,
   withHeaders,
   timingSafeEqualStr,
-  verifySessionToken,
+  verifySessionTokenDetails,
   parseCookie,
+  logStructured,
   SESSION_COOKIE_NAME,
 } from './_utils.js';
+import { getSessionCheck } from './_d1.js';
 
 function normalizeOrigin(raw) {
   return String(raw || '').trim().replace(/\/+$/, '');
@@ -133,18 +135,45 @@ export async function onRequest(context) {
     );
   }
 
-  // 2. 登录 (POST /api/auth) 与登出 (DELETE /api/auth) 端点直接交由 auth.js 处理
-  if (url.pathname === '/api/auth' && (method === 'POST' || method === 'DELETE')) {
+  // 2. 登录 (POST /api/auth) 与登出 (DELETE /api/auth) 端点直接交由 auth.js 处理；
+  //    但 POST /api/auth?action=revokeAll（踢出全部设备）必须通过鉴权校验！
+  const isRevokeAll = url.pathname === '/api/auth' && method === 'POST' && url.searchParams.get('action') === 'revokeAll';
+  if (url.pathname === '/api/auth' && ((method === 'POST' && !isRevokeAll) || method === 'DELETE')) {
     const response = await next();
     return applyFinalHeaders(response, corsHeaders, requestId);
   }
 
-  // 3. 校验 HttpOnly 会话 Cookie（Authorization: Bearer 默认关闭，仅当显式开启 ENABLE_BEARER_AUTH='true' 时允许）
+  // 3. 校验 HttpOnly v2 会话 Cookie + D1 强一致撤销/版本校验
   let isAuthenticated = false;
+  let sessionDetails = null;
 
   const sessionToken = parseCookie(request, SESSION_COOKIE_NAME);
   if (sessionToken) {
-    isAuthenticated = await verifySessionToken(sessionToken, env);
+    const details = await verifySessionTokenDetails(sessionToken, env);
+    if (details.ok) {
+      if (env.DB) {
+        try {
+          const check = await getSessionCheck(env.DB, details.jti);
+          if (!check.revoked && details.ver === check.sessionVersion) {
+            isAuthenticated = true;
+            sessionDetails = details;
+          }
+        } catch (err) {
+          logStructured('error', 'auth.session_check_failed', {
+            requestId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+          return applyFinalHeaders(
+            jsonResponse({ error: 'Service Unavailable', message: '会话状态校验暂时不可用，请稍后重试' }, 503),
+            corsHeaders,
+            requestId
+          );
+        }
+      } else {
+        isAuthenticated = true;
+        sessionDetails = details;
+      }
+    }
   }
 
   if (!isAuthenticated && env.ENABLE_BEARER_AUTH === 'true') {
@@ -163,6 +192,10 @@ export async function onRequest(context) {
       corsHeaders,
       requestId
     );
+  }
+
+  if (sessionDetails) {
+    context.data.session = sessionDetails;
   }
 
   // 4. 鉴权通过，放行下游 Handler 并统一附加安全响应头

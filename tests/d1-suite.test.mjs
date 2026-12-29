@@ -1,0 +1,724 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  signSessionToken,
+  verifySessionTokenDetails,
+  verifySessionToken,
+  parseCookie,
+  SESSION_COOKIE_NAME,
+} from '../functions/api/_utils.js';
+import { onRequest as middlewareOnRequest } from '../functions/api/_middleware.js';
+import { onRequestPost as authPost, onRequestDelete as authDelete } from '../functions/api/auth.js';
+import { onRequest as shareApiOnRequest } from '../functions/api/share.js';
+import { onRequest as sharePublicOnRequest } from '../functions/s/[token].js';
+import { onRequest as fileOnRequest } from '../functions/api/file.js';
+import { onRequestGet as filesGet } from '../functions/api/files.js';
+import { onRequest as metaOnRequest } from '../functions/api/meta.js';
+
+const encoder = new TextEncoder();
+
+function makeMemoryBucket(initial = {}) {
+  const map = new Map(Object.entries(initial));
+  let listCalls = 0;
+  return {
+    map,
+    get listCalls() { return listCalls; },
+    resetListCalls() { listCalls = 0; },
+    async head(key) {
+      const obj = map.get(key);
+      if (!obj) return null;
+      return {
+        key,
+        size: obj.bytes.byteLength,
+        etag: obj.etag,
+        httpEtag: `"${obj.etag}"`,
+        uploaded: obj.uploaded || new Date('2026-12-29T00:00:00Z'),
+        httpMetadata: obj.httpMetadata || {},
+      };
+    },
+    async get(key) {
+      const obj = map.get(key);
+      if (!obj) return null;
+      return {
+        key,
+        size: obj.bytes.byteLength,
+        etag: obj.etag,
+        httpEtag: `"${obj.etag}"`,
+        uploaded: obj.uploaded || new Date('2026-12-29T00:00:00Z'),
+        httpMetadata: obj.httpMetadata || {},
+        body: new ReadableStream({
+          start(c) {
+            c.enqueue(obj.bytes);
+            c.close();
+          },
+        }),
+      };
+    },
+    async put(key, body, opts = {}) {
+      let bytes;
+      if (body instanceof ReadableStream) {
+        const reader = body.getReader();
+        const chunks = [];
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+        }
+        const len = chunks.reduce((a, b) => a + b.byteLength, 0);
+        bytes = new Uint8Array(len);
+        let off = 0;
+        for (const c of chunks) { bytes.set(c, off); off += c.byteLength; }
+      } else if (typeof body === 'string') {
+        bytes = encoder.encode(body);
+      } else if (body instanceof Uint8Array) {
+        bytes = body;
+      } else {
+        bytes = new Uint8Array(0);
+      }
+      if (opts?.onlyIf?.etagDoesNotMatch === '*' && map.has(key)) return null;
+      const etag = `etag-${Math.random().toString(36).slice(2, 10)}`;
+      const uploaded = new Date();
+      map.set(key, { bytes, etag, uploaded, httpMetadata: opts.httpMetadata || {} });
+      return { key, size: bytes.byteLength, etag, uploaded };
+    },
+    async delete(keysOrKey) {
+      const arr = Array.isArray(keysOrKey) ? keysOrKey : [keysOrKey];
+      for (const k of arr) map.delete(k);
+    },
+    async list(opts = {}) {
+      listCalls++;
+      const prefix = opts.prefix || '';
+      const delim = opts.delimiter || '';
+      const all = Array.from(map.entries())
+        .filter(([k]) => !prefix || k.startsWith(prefix))
+        .sort(([a], [b]) => a.localeCompare(b));
+      const objects = [];
+      const delimited = new Set();
+      for (const [key, obj] of all) {
+        if (delim) {
+          const rel = key.slice(prefix.length);
+          const idx = rel.indexOf(delim);
+          if (idx >= 0) {
+            delimited.add(prefix + rel.slice(0, idx + 1));
+            continue;
+          }
+        }
+        objects.push({
+          key,
+          size: obj.bytes.byteLength,
+          etag: obj.etag,
+          uploaded: obj.uploaded || new Date('2026-12-29T00:00:00Z'),
+          httpMetadata: obj.httpMetadata || {},
+        });
+      }
+      return {
+        objects: objects.slice(0, opts.limit || 1000),
+        delimitedPrefixes: Array.from(delimited).sort(),
+        truncated: false,
+      };
+    },
+  };
+}
+
+function makeFullMemoryD1() {
+  const shareLinks = new Map();
+  const authAttempts = new Map();
+  const appMeta = new Map([
+    ['session_version', '1'],
+    ['index_complete', '0'],
+    ['index_synced_at', '0'],
+  ]);
+  const revokedSessions = new Map();
+  const objects = new Map();
+  const fileMeta = new Map();
+  const auditLogs = [];
+  let auditSeq = 1;
+
+  const db = {
+    shareLinks,
+    authAttempts,
+    appMeta,
+    revokedSessions,
+    objects,
+    fileMeta,
+    auditLogs,
+    async batch(stmts) {
+      const results = [];
+      for (const s of stmts) results.push(await s.run());
+      return results;
+    },
+    prepare(sql) {
+      const norm = sql.replace(/\s+/g, ' ').trim();
+      let bound = [];
+      const stmt = {
+        bind(...args) { bound = args; return stmt; },
+        async all() {
+          if (norm.startsWith('SELECT key, value FROM app_meta')) {
+            return { results: Array.from(appMeta.entries()).map(([key, value]) => ({ key, value })) };
+          }
+          if (norm.startsWith('SELECT id, token, object_key')) {
+            return {
+              results: Array.from(shareLinks.values())
+                .sort((a, b) => Number(b.created_at) - Number(a.created_at))
+                .slice(0, Number(bound[0] || 200))
+                .map(r => ({ ...r })),
+            };
+          }
+          if (norm.startsWith('SELECT key, size, etag, uploaded_at, is_dir FROM objects WHERE is_dir = 0')) {
+            const limit = Number(bound[bound.length - 1] || 200);
+            const patterns = bound.slice(0, -1).map(p => String(p).replace(/^%|%$/g, '').replace(/\\([%_\\])/g, '$1').toLowerCase());
+            const rows = Array.from(objects.values())
+              .filter(r => r.is_dir === 0 && patterns.every(p => r.key.toLowerCase().includes(p)))
+              .sort((a, b) => a.key.localeCompare(b.key))
+              .slice(0, limit);
+            return { results: rows };
+          }
+          if (norm.startsWith('SELECT key, size, etag, uploaded_at FROM objects')) {
+            let rows = Array.from(objects.values());
+            if (norm.includes('WHERE key LIKE ?')) {
+              const pfx = String(bound[0]).replace(/%$/, '').replace(/\\([%_\\])/g, '$1');
+              rows = rows.filter(r => r.key.startsWith(pfx));
+            }
+            rows.sort((a, b) => a.key.localeCompare(b.key));
+            return { results: rows.slice(0, bound.length && norm.includes('LIMIT ?') ? Number(bound[0]) : 5000) };
+          }
+          if (norm.startsWith('SELECT key, starred, note, updated_at FROM file_meta')) {
+            return { results: Array.from(fileMeta.values()).filter(r => r.starred === 1 || r.note !== '') };
+          }
+          if (norm.startsWith('SELECT id, action, target_key, detail, ip_hash, created_at FROM audit_logs')) {
+            return { results: auditLogs.slice().reverse().slice(0, Number(bound[0] || 100)) };
+          }
+          throw new Error(`Unsupported all SQL: ${norm}`);
+        },
+        async first() {
+          if (norm.startsWith("SELECT value FROM app_meta WHERE key = 'session_version'")) {
+            return { value: appMeta.get('session_version') || '1' };
+          }
+          if (norm.includes('EXISTS(SELECT 1 FROM revoked_sessions')) {
+            const [jti, now] = bound;
+            const rev = revokedSessions.get(jti);
+            return {
+              ver: appMeta.get('session_version') || '1',
+              is_revoked: rev && rev.expires_at > now ? 1 : 0,
+            };
+          }
+          if (norm.startsWith('SELECT count, reset_at FROM auth_attempts WHERE rate_key = ?')) {
+            const row = authAttempts.get(bound[0]);
+            return row ? { ...row } : null;
+          }
+          if (norm.startsWith('SELECT COUNT(*) AS cnt, COALESCE(SUM(size), 0) AS total_size FROM objects')) {
+            let total_size = 0;
+            for (const o of objects.values()) total_size += Number(o.size || 0);
+            return { cnt: objects.size, total_size };
+          }
+          if (norm.startsWith('SELECT id, object_key, etag,') && norm.includes('FROM share_links WHERE id = ?')) {
+            const r = shareLinks.get(bound[0]);
+            return r ? { ...r } : null;
+          }
+          if (norm.includes('AS total_count') && norm.includes('FROM share_links')) {
+            const now = Number(bound[0]);
+            let revoked_count = 0, expired_count = 0, exhausted_count = 0, active_count = 0;
+            for (const r of shareLinks.values()) {
+              if (r.revoked_at !== null) revoked_count++;
+              else if (r.expires_at <= now) expired_count++;
+              else if (r.max_downloads !== null && r.download_count >= r.max_downloads) exhausted_count++;
+              else active_count++;
+            }
+            return { total_count: shareLinks.size, revoked_count, expired_count, exhausted_count, active_count };
+          }
+          if (norm.startsWith('SELECT starred, note FROM file_meta WHERE key = ?')) {
+            const r = fileMeta.get(bound[0]);
+            return r ? { starred: r.starred, note: r.note } : null;
+          }
+          throw new Error(`Unsupported first SQL: ${norm}`);
+        },
+        async run() {
+          if (norm.startsWith('INSERT OR REPLACE INTO revoked_sessions')) {
+            revokedSessions.set(bound[0], { jti: bound[0], expires_at: bound[1], revoked_at: bound[2] });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('DELETE FROM revoked_sessions')) {
+            if (norm.includes('WHERE expires_at <= ?')) {
+              for (const [k, v] of revokedSessions.entries()) if (v.expires_at <= bound[0]) revokedSessions.delete(k);
+            } else {
+              revokedSessions.clear();
+            }
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith("INSERT INTO app_meta (key, value, updated_at) VALUES ('session_version'")) {
+            appMeta.set('session_version', String(bound[0]));
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith("INSERT INTO app_meta (key, value, updated_at) VALUES ('index_complete'")) {
+            appMeta.set('index_complete', String(bound[0]));
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith("INSERT INTO app_meta (key, value, updated_at) VALUES ('index_synced_at'")) {
+            appMeta.set('index_synced_at', String(bound[0]));
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT INTO auth_attempts')) {
+            const [rateKey, freshResetAt, nowMs] = bound;
+            const prev = authAttempts.get(rateKey);
+            if (!prev || prev.reset_at <= nowMs) {
+              authAttempts.set(rateKey, { rate_key: rateKey, count: 1, reset_at: freshResetAt });
+            } else {
+              prev.count += 1;
+            }
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('DELETE FROM auth_attempts WHERE rate_key = ?')) {
+            authAttempts.delete(bound[0]);
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('DELETE FROM auth_attempts WHERE reset_at <= ?')) {
+            for (const [k, v] of authAttempts.entries()) if (v.reset_at <= bound[0]) authAttempts.delete(k);
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT INTO share_links')) {
+            const [id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at, max_downloads, passcode_hash, passcode_salt] = bound;
+            shareLinks.set(id, {
+              id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at,
+              revoked_at: null, download_count: 0, last_downloaded_at: null,
+              max_downloads: max_downloads ?? null,
+              passcode_hash: passcode_hash ?? null,
+              passcode_salt: passcode_salt ?? null,
+              revoke_reason: null,
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('UPDATE share_links SET revoked_at = ?, revoke_reason = ? WHERE revoked_at IS NULL AND object_key IN')) {
+            const [revokedAt, reason, ...keys] = bound;
+            const set = new Set(keys);
+            let changes = 0;
+            for (const r of shareLinks.values()) {
+              if (r.revoked_at === null && set.has(r.object_key)) {
+                r.revoked_at = revokedAt;
+                r.revoke_reason = reason;
+                changes++;
+              }
+            }
+            return { success: true, meta: { changes } };
+          }
+          if (norm.startsWith('UPDATE share_links SET download_count = download_count + 1')) {
+            const [lastDl, id, now] = bound;
+            const r = shareLinks.get(id);
+            if (!r) return { success: true, meta: { changes: 0 } };
+            if (norm.includes('download_count < max_downloads')) {
+              if (r.revoked_at !== null || r.expires_at <= now || r.download_count >= r.max_downloads) {
+                return { success: true, meta: { changes: 0 } };
+              }
+            }
+            r.download_count += 1;
+            r.last_downloaded_at = lastDl;
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT INTO objects')) {
+            const [key, size, etag, content_type, uploaded_at, is_dir, sync_token] = bound;
+            const prev = objects.get(key);
+            objects.set(key, {
+              key,
+              size,
+              etag,
+              content_type: content_type ?? prev?.content_type ?? null,
+              uploaded_at,
+              is_dir,
+              sync_token: sync_token ?? prev?.sync_token ?? null,
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('DELETE FROM objects WHERE sync_token IS NULL OR sync_token != ?')) {
+            let changes = 0;
+            for (const [k, v] of Array.from(objects.entries())) {
+              if (!v.sync_token || v.sync_token !== bound[0]) { objects.delete(k); changes++; }
+            }
+            return { success: true, meta: { changes } };
+          }
+          if (norm.startsWith('DELETE FROM objects WHERE key IN')) {
+            let changes = 0;
+            for (const k of bound) if (objects.delete(k)) changes++;
+            return { success: true, meta: { changes } };
+          }
+          if (norm.startsWith('INSERT OR REPLACE INTO objects')) {
+            const [to, isDir, from] = bound;
+            const src = objects.get(from);
+            if (src) objects.set(to, { ...src, key: to, is_dir: isDir });
+            return { success: true, meta: { changes: src ? 1 : 0 } };
+          }
+          if (norm.startsWith('DELETE FROM objects WHERE key = ?')) {
+            objects.delete(bound[0]);
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT INTO file_meta')) {
+            if (norm.includes('DO UPDATE SET starred')) {
+              const [key, starred, note, updated_at] = bound;
+              fileMeta.set(key, { key, starred, note, updated_at });
+            } else {
+              const [key, starred, note, updated_at] = bound;
+              fileMeta.set(key, { key, starred, note, updated_at });
+            }
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT OR REPLACE INTO file_meta')) {
+            const [to, from] = bound;
+            const src = fileMeta.get(from);
+            if (src) fileMeta.set(to, { ...src, key: to });
+            return { success: true, meta: { changes: src ? 1 : 0 } };
+          }
+          if (norm.startsWith('DELETE FROM file_meta WHERE key = ?')) {
+            fileMeta.delete(bound[0]);
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('DELETE FROM file_meta WHERE key IN')) {
+            for (const k of bound) fileMeta.delete(k);
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT INTO audit_logs')) {
+            auditLogs.push({ id: auditSeq++, action: bound[0], target_key: bound[1], detail: bound[2], ip_hash: bound[3], created_at: bound[4] });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('DELETE FROM audit_logs WHERE created_at')) {
+            const [minTs, maxRows] = bound;
+            while (auditLogs.length > 0 && auditLogs[0].created_at < minTs) auditLogs.shift();
+            while (auditLogs.length > maxRows) auditLogs.shift();
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm === 'DELETE FROM audit_logs') {
+            const count = auditLogs.length;
+            auditLogs.length = 0;
+            return { success: true, meta: { changes: count } };
+          }
+          throw new Error(`Unsupported run SQL: ${norm}`);
+        },
+      };
+      return stmt;
+    },
+  };
+  return db;
+}
+
+const TEST_ENV = {
+  DRIVE_PASSWORD: 'secret-password-99',
+  SESSION_SECRET: 'secret-session-key-88',
+  DISABLE_AUTH_DELAY: 'true',
+};
+
+describe('PR #11 D1 Auth: global rate limit & session revocation', () => {
+  it('enforces global D1 rate limiting (429 after 8 failures), single logout jti revocation, and revokeAll', async () => {
+    const db = makeFullMemoryD1();
+    const env = { ...TEST_ENV, DB: db };
+
+    // 8 wrong logins -> 8th returns 429; 9th blocked immediately
+    let lastStatus = 0;
+    for (let i = 0; i < 9; i++) {
+      const res = await authPost({
+        request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10' },
+          body: JSON.stringify({ password: 'wrong' }),
+        }),
+        env,
+      });
+      lastStatus = res.status;
+    }
+    assert.equal(lastStatus, 429);
+    assert.ok(db.auditLogs.some(l => l.action === 'auth.login_fail'));
+
+    // Different IP logs in cleanly and gets v2 session cookie
+    const loginRes = await authPost({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.20' },
+        body: JSON.stringify({ password: TEST_ENV.DRIVE_PASSWORD }),
+      }),
+      env,
+    });
+    assert.equal(loginRes.status, 200);
+    const cookieHeader = loginRes.headers.get('Set-Cookie').split(';')[0];
+    const token1 = parseCookie(new Request('https://x', { headers: { Cookie: cookieHeader } }), SESSION_COOKIE_NAME);
+    const details1 = await verifySessionTokenDetails(token1, env);
+    assert.equal(details1.ok, true);
+    assert.equal(details1.ver, 1);
+    assert.equal(await verifySessionToken(token1, env), true);
+
+    // Middleware allows valid session
+    const mwOk = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=audit', {
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+      data: {},
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(mwOk.status, 200);
+
+    // Single logout revokes jti -> middleware immediately returns 401
+    await authDelete({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        method: 'DELETE',
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+    });
+    const mwAfterLogout = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=audit', {
+        headers: { Cookie: cookieHeader },
+      }),
+      env,
+      data: {},
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(mwAfterLogout.status, 401);
+
+    // Mint two fresh sessions, call revokeAll -> both invalidated immediately
+    const tokenA = await signSessionToken(env, 3600, 1);
+    const revRes = await authPost({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth?action=revokeAll', {
+        method: 'POST',
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(tokenA)}` },
+      }),
+      env,
+    });
+    assert.equal(revRes.status, 200);
+    assert.equal(db.appMeta.get('session_version'), '2');
+
+    const mwAfterRevokeAll = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=audit', {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(tokenA)}` },
+      }),
+      env,
+      data: {},
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(mwAfterRevokeAll.status, 401);
+  });
+});
+
+describe('PR #11 D1 Shares: maxDownloads, passcode & auto-revoke linkage', () => {
+  it('enforces maxDownloads=1 atomically under concurrency and protects passcode links with global rate limiting', async () => {
+    const bucket = makeMemoryBucket({
+      'once.txt': { bytes: encoder.encode('secret-once'), etag: 'e-once' },
+      'locked.txt': { bytes: encoder.encode('secret-locked'), etag: 'e-lock' },
+    });
+    const db = makeFullMemoryD1();
+    const env = { ...TEST_ENV, R2_BUCKET: bucket, DB: db };
+
+    // 1. maxDownloads = 1 burn-after-reading
+    const mintOnce = await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'once.txt', maxDownloads: 1 }),
+      }),
+      env,
+    });
+    const onceData = await mintOnce.json();
+    const onceTok = onceData.sharePath.slice(3);
+
+    // HEAD does NOT consume download quota
+    const headOnce = await sharePublicOnRequest({
+      request: new Request(onceData.shareUrl, { method: 'HEAD' }),
+      env,
+      params: { token: onceTok },
+    });
+    assert.equal(headOnce.status, 200);
+
+    // Concurrent double GET -> exactly 1x 200 and 1x 410
+    const [r1, r2] = await Promise.all([
+      sharePublicOnRequest({ request: new Request(onceData.shareUrl), env, params: { token: onceTok } }),
+      sharePublicOnRequest({ request: new Request(onceData.shareUrl), env, params: { token: onceTok } }),
+    ]);
+    assert.deepEqual([r1.status, r2.status].sort((a, b) => a - b), [200, 410]);
+
+    // 2. Passcode-protected share
+    const mintLocked = await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'locked.txt', passcode: 'Ab12' }),
+      }),
+      env,
+    });
+    const lockedData = await mintLocked.json();
+    assert.equal(lockedData.hasPasscode, true);
+    const lockedTok = lockedData.sharePath.slice(3);
+    assert.equal(db.shareLinks.get(lockedData.id).passcode_hash.includes('Ab12'), false);
+
+    // GET renders scriptless passcode form
+    const formPage = await sharePublicOnRequest({
+      request: new Request(lockedData.shareUrl),
+      env,
+      params: { token: lockedTok },
+    });
+    assert.equal(formPage.status, 200);
+    assert.equal((formPage.headers.get('Content-Security-Policy') || '').includes("form-action 'self'"), true);
+    assert.match(await formPage.text(), /请输入提取码/);
+
+    // HEAD returns 401
+    const lockedHead = await sharePublicOnRequest({
+      request: new Request(lockedData.shareUrl, { method: 'HEAD' }),
+      env,
+      params: { token: lockedTok },
+    });
+    assert.equal(lockedHead.status, 401);
+
+    // Wrong POST returns 403
+    const badPost = await sharePublicOnRequest({
+      request: new Request(lockedData.shareUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': '198.51.100.5' },
+        body: 'passcode=0000',
+      }),
+      env,
+      params: { token: lockedTok },
+    });
+    assert.equal(badPost.status, 403);
+
+    // Correct POST streams attachment immediately
+    const okPost = await sharePublicOnRequest({
+      request: new Request(lockedData.shareUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': '198.51.100.5' },
+        body: 'passcode=Ab12',
+      }),
+      env,
+      params: { token: lockedTok },
+    });
+    assert.equal(okPost.status, 200);
+    assert.match(okPost.headers.get('Content-Disposition') || '', /^attachment;/);
+    assert.equal(await okPost.text(), 'secret-locked');
+  });
+
+  it('auto-revokes share links on overwrite, move, and delete with accurate revoke_reason', async () => {
+    const bucket = makeMemoryBucket({
+      'a.txt': { bytes: encoder.encode('v1'), etag: 'e1' },
+      'b.txt': { bytes: encoder.encode('b1'), etag: 'e2' },
+    });
+    const db = makeFullMemoryD1();
+    const env = { ...TEST_ENV, R2_BUCKET: bucket, DB: db };
+
+    const sA = await (await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'a.txt' }),
+      }),
+      env,
+    })).json();
+    const sB = await (await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'b.txt' }),
+      }),
+      env,
+    })).json();
+
+    // Overwrite a.txt -> share revoked with reason 'overwritten'
+    await fileOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/file?key=a.txt', {
+        method: 'PUT',
+        body: 'v2-new',
+      }),
+      env,
+    });
+    assert.equal(db.shareLinks.get(sA.id).revoke_reason, 'overwritten');
+
+    // Star & note b.txt, then move to c.txt -> file_meta follows, share revoked with 'moved'
+    await metaOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=star', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'b.txt', starred: true }),
+      }),
+      env,
+    });
+    await metaOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=note', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'b.txt', note: 'important doc' }),
+      }),
+      env,
+    });
+    await fileOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/file?action=move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ from: 'b.txt', to: 'c.txt' }] }),
+      }),
+      env,
+    });
+    assert.equal(db.shareLinks.get(sB.id).revoke_reason, 'moved');
+    assert.equal(db.fileMeta.has('b.txt'), false);
+    assert.equal(db.fileMeta.get('c.txt').starred, 1);
+    assert.equal(db.fileMeta.get('c.txt').note, 'important doc');
+
+    // Delete c.txt -> removes object index & file_meta
+    await fileOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/file?key=c.txt', { method: 'DELETE' }),
+      env,
+    });
+    assert.equal(db.fileMeta.has('c.txt'), false);
+    assert.equal(db.objects.has('c.txt'), false);
+  });
+});
+
+describe('PR #11 D1 Object Index, syncR2 & audit logs', () => {
+  it('auto-backfills on empty bucket, reads from D1 with 0 R2 list calls, supports ?q= search, and cleans orphans on syncR2', async () => {
+    const bucket = makeMemoryBucket({
+      'docs/report_2026.pdf': { bytes: encoder.encode('pdfdata'), etag: 'epdf' },
+      'photos/cat.png': { bytes: encoder.encode('pngdata'), etag: 'epng' },
+    });
+    const db = makeFullMemoryD1();
+    const env = { ...TEST_ENV, R2_BUCKET: bucket, DB: db };
+
+    // First call triggers auto-backfill
+    const first = await (await filesGet({
+      request: new Request('https://enwaycloud.0000075.xyz/api/files?all=1'),
+      env,
+    })).json();
+    assert.equal(first.source, 'r2-backfill');
+    assert.equal(db.appMeta.get('index_complete'), '1');
+    assert.equal(db.objects.size, 2);
+
+    // Second call hits D1 directly with 0 R2 list calls!
+    bucket.resetListCalls();
+    const second = await (await filesGet({
+      request: new Request('https://enwaycloud.0000075.xyz/api/files?all=1'),
+      env,
+    })).json();
+    assert.equal(second.source, 'd1');
+    assert.equal(bucket.listCalls, 0);
+    assert.equal(second.objects.length, 2);
+
+    // Server-side search ?q=
+    const searchRes = await (await filesGet({
+      request: new Request('https://enwaycloud.0000075.xyz/api/files?q=report_2026'),
+      env,
+    })).json();
+    assert.equal(searchRes.source, 'd1');
+    assert.deepEqual(searchRes.files.map(f => f.key), ['docs/report_2026.pdf']);
+
+    // Simulate direct R2 Console deletion & addition, then syncR2 cleans orphan
+    bucket.map.delete('photos/cat.png');
+    bucket.map.set('new.txt', { bytes: encoder.encode('hi'), etag: 'enew' });
+    const pending = [];
+    const syncRes = await (await metaOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=syncR2', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      }),
+      env,
+      waitUntil: p => pending.push(p),
+    })).json();
+    await Promise.all(pending);
+    assert.equal(syncRes.done, true);
+    assert.equal(syncRes.removedCount, 1);
+    assert.equal(db.objects.has('photos/cat.png'), false);
+    assert.equal(db.objects.has('new.txt'), true);
+    assert.ok(db.auditLogs.some(l => l.action === 'index.synced'));
+  });
+});
