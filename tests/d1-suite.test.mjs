@@ -15,17 +15,26 @@ import { onRequest as sharePublicOnRequest } from '../functions/s/[token].js';
 import { onRequest as fileOnRequest } from '../functions/api/file.js';
 import { onRequestGet as filesGet } from '../functions/api/files.js';
 import { onRequest as metaOnRequest } from '../functions/api/meta.js';
+import {
+  parseUserAgentInfo,
+  maskClientIp,
+  getClientLocation,
+} from '../functions/api/_d1.js';
 
 const encoder = new TextEncoder();
 
 function makeMemoryBucket(initial = {}) {
   const map = new Map(Object.entries(initial));
   let listCalls = 0;
+  let headCalls = 0;
   return {
     map,
     get listCalls() { return listCalls; },
+    get headCalls() { return headCalls; },
     resetListCalls() { listCalls = 0; },
+    resetHeadCalls() { headCalls = 0; },
     async head(key) {
+      headCalls++;
       const obj = map.get(key);
       if (!obj) return null;
       return {
@@ -130,6 +139,7 @@ function makeFullMemoryD1() {
     ['index_synced_at', '0'],
   ]);
   const revokedSessions = new Map();
+  const activeSessions = new Map();
   const objects = new Map();
   const fileMeta = new Map();
   const auditLogs = [];
@@ -140,6 +150,7 @@ function makeFullMemoryD1() {
     authAttempts,
     appMeta,
     revokedSessions,
+    activeSessions,
     objects,
     fileMeta,
     auditLogs,
@@ -189,6 +200,19 @@ function makeFullMemoryD1() {
           if (norm.startsWith('SELECT id, action, target_key, detail, ip_hash, created_at FROM audit_logs')) {
             return { results: auditLogs.slice().reverse().slice(0, Number(bound[0] || 100)) };
           }
+          if (norm.startsWith('SELECT jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at FROM active_sessions')) {
+            const [now, ver, currentJti, limit] = bound;
+            const rows = Array.from(activeSessions.values())
+              .filter(r => r.revoked_at === null && r.expires_at > now && r.session_version === ver)
+              .sort((a, b) => {
+                if (a.jti === currentJti) return -1;
+                if (b.jti === currentJti) return 1;
+                return b.last_seen_at - a.last_seen_at;
+              })
+              .slice(0, Number(limit || 50))
+              .map(r => ({ ...r }));
+            return { results: rows };
+          }
           throw new Error(`Unsupported all SQL: ${norm}`);
         },
         async first() {
@@ -198,9 +222,25 @@ function makeFullMemoryD1() {
           if (norm.includes('EXISTS(SELECT 1 FROM revoked_sessions')) {
             const [jti, now] = bound;
             const rev = revokedSessions.get(jti);
+            const sess = activeSessions.get(jti);
             return {
               ver: appMeta.get('session_version') || '1',
               is_revoked: rev && rev.expires_at > now ? 1 : 0,
+              last_seen_at: sess ? sess.last_seen_at : null,
+              session_revoked_at: sess ? sess.revoked_at : null,
+            };
+          }
+          if (norm.startsWith('SELECT jti, expires_at, revoked_at FROM active_sessions WHERE jti = ?')) {
+            const r = activeSessions.get(bound[0]);
+            return r ? { jti: r.jti, expires_at: r.expires_at, revoked_at: r.revoked_at } : null;
+          }
+          if (norm.includes("SELECT value FROM app_meta WHERE key = 'index_complete'") && norm.includes('LEFT JOIN objects o ON o.key = ?')) {
+            const o = objects.get(bound[0]);
+            return {
+              index_complete: appMeta.get('index_complete') || '0',
+              size: o ? o.size : null,
+              etag: o ? o.etag : null,
+              is_dir: o ? o.is_dir : null,
             };
           }
           if (norm.startsWith('SELECT count, reset_at FROM auth_attempts WHERE rate_key = ?')) {
@@ -243,6 +283,66 @@ function makeFullMemoryD1() {
               for (const [k, v] of revokedSessions.entries()) if (v.expires_at <= bound[0]) revokedSessions.delete(k);
             } else {
               revokedSessions.clear();
+            }
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT OR REPLACE INTO active_sessions') || norm.startsWith('INSERT OR IGNORE INTO active_sessions')) {
+            const [jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at] = bound;
+            if (norm.startsWith('INSERT OR IGNORE') && activeSessions.has(jti)) {
+              return { success: true, meta: { changes: 0 } };
+            }
+            activeSessions.set(jti, {
+              jti, session_version, device_label, browser, ip_masked, location, created_at, last_seen_at, expires_at, revoked_at: null,
+            });
+            return { success: true, meta: { changes: 1 } };
+          }
+          if (norm.startsWith('INSERT OR REPLACE INTO revoked_sessions (jti, expires_at, revoked_at) SELECT jti, expires_at, ? FROM active_sessions')) {
+            const [revokedAt, currentJti, ver, now] = bound;
+            let changes = 0;
+            for (const s of activeSessions.values()) {
+              if (s.jti !== currentJti && s.session_version === ver && s.revoked_at === null && s.expires_at > now) {
+                revokedSessions.set(s.jti, { jti: s.jti, expires_at: s.expires_at, revoked_at: revokedAt });
+                changes++;
+              }
+            }
+            return { success: true, meta: { changes } };
+          }
+          if (norm.startsWith('UPDATE active_sessions SET last_seen_at = ?')) {
+            const [lastSeenAt, ipMasked, location, jti] = bound;
+            const s = activeSessions.get(jti);
+            if (s && s.revoked_at === null) {
+              s.last_seen_at = lastSeenAt;
+              s.ip_masked = ipMasked;
+              s.location = location;
+              return { success: true, meta: { changes: 1 } };
+            }
+            return { success: true, meta: { changes: 0 } };
+          }
+          if (norm.startsWith('UPDATE active_sessions SET revoked_at = ? WHERE jti = ?')) {
+            const [revokedAt, jti] = bound;
+            const s = activeSessions.get(jti);
+            if (s && s.revoked_at === null) {
+              s.revoked_at = revokedAt;
+              return { success: true, meta: { changes: 1 } };
+            }
+            return { success: true, meta: { changes: 0 } };
+          }
+          if (norm.startsWith('UPDATE active_sessions SET revoked_at = ? WHERE jti != ?')) {
+            const [revokedAt, currentJti, ver, now] = bound;
+            let changes = 0;
+            for (const s of activeSessions.values()) {
+              if (s.jti !== currentJti && s.session_version === ver && s.revoked_at === null && s.expires_at > now) {
+                s.revoked_at = revokedAt;
+                changes++;
+              }
+            }
+            return { success: true, meta: { changes } };
+          }
+          if (norm.startsWith('DELETE FROM active_sessions')) {
+            if (norm.includes('WHERE expires_at <= ?')) {
+              for (const [k, v] of activeSessions.entries()) if (v.expires_at <= bound[0]) activeSessions.delete(k);
+            } else {
+              activeSessions.clear();
             }
             return { success: true, meta: { changes: 1 } };
           }
@@ -722,3 +822,189 @@ describe('PR #11 D1 Object Index, syncR2 & audit logs', () => {
     assert.ok(db.auditLogs.some(l => l.action === 'index.synced'));
   });
 });
+
+describe('PR #12 active sessions & share fast lookup', () => {
+  it('parses UA labels, masks IPv4/IPv6 without leaking raw IP, and formats CF location', () => {
+    assert.deepEqual(
+      parseUserAgentInfo('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'),
+      { deviceLabel: 'macOS', browser: 'Chrome' }
+    );
+    assert.deepEqual(
+      parseUserAgentInfo('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1'),
+      { deviceLabel: 'iPhone', browser: 'Safari' }
+    );
+    assert.deepEqual(
+      parseUserAgentInfo('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Edg/131.0.0.0'),
+      { deviceLabel: 'Windows', browser: 'Edge' }
+    );
+    assert.equal(maskClientIp(new Request('https://x.test/', { headers: { 'CF-Connecting-IP': '203.0.113.42' } })), '203.0.*.*');
+    assert.equal(maskClientIp(new Request('https://x.test/', { headers: { 'CF-Connecting-IP': '2001:db8:12:34::abcd' } })), '2001:0db8:0012:0034::/64');
+    const reqLoc = new Request('https://x.test/');
+    Object.defineProperty(reqLoc, 'cf', { value: { country: 'JP', city: 'Tokyo' } });
+    assert.equal(getClientLocation(reqLoc), 'JP · Tokyo');
+  });
+
+  it('tracks logins, auto-registers legacy v2 sessions, kicks single device, and revokes others keeping current', async () => {
+    const db = makeFullMemoryD1();
+    const env = { ...TEST_ENV, DB: db };
+
+    // Device A logs in (macOS Chrome)
+    const loginA = await authPost({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0 Safari/537.36',
+          'CF-Connecting-IP': '203.0.113.10',
+        },
+        body: JSON.stringify({ password: TEST_ENV.DRIVE_PASSWORD }),
+      }),
+      env,
+    });
+    assert.equal(loginA.status, 200);
+    const cookieA = loginA.headers.get('Set-Cookie').split(';')[0];
+    const detailsA = await verifySessionTokenDetails(cookieA.split('=')[1], env);
+
+    // Device B logs in (iPhone Safari)
+    const loginB = await authPost({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile Safari/604.1',
+          'CF-Connecting-IP': '198.51.100.77',
+        },
+        body: JSON.stringify({ password: TEST_ENV.DRIVE_PASSWORD }),
+      }),
+      env,
+    });
+    const cookieB = loginB.headers.get('Set-Cookie').split(';')[0];
+    const detailsB = await verifySessionTokenDetails(cookieB.split('=')[1], env);
+
+    // Legacy v2 Device C (signed before active_sessions existed) auto-registers on first middleware request
+    const tokenC = await signSessionToken(env, 3600, 1);
+    const detailsC = await verifySessionTokenDetails(tokenC, env);
+    const pending = [];
+    const mwRes = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        headers: {
+          Cookie: `${SESSION_COOKIE_NAME}=${tokenC}`,
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/133.0',
+          'CF-Connecting-IP': '192.0.2.9',
+        },
+      }),
+      env,
+      waitUntil: p => pending.push(p),
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    await Promise.all(pending);
+    assert.equal(mwRes.status, 200);
+    assert.equal(db.activeSessions.has(detailsC.jti), true);
+
+    // List sessions as Device A -> 3 sessions, A is first and isCurrent=true
+    const listRes = await (await metaOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=sessions'),
+      env,
+      data: { session: detailsA },
+    })).json();
+    assert.equal(listRes.count, 3);
+    assert.equal(listRes.sessions[0].jti, detailsA.jti);
+    assert.equal(listRes.sessions[0].isCurrent, true);
+    assert.equal(listRes.sessions[0].ipMasked, '203.0.*.*');
+
+    // Kick single Device B
+    const kickRes = await (await metaOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/api/meta?action=session&jti=${encodeURIComponent(detailsB.jti)}`, {
+        method: 'DELETE',
+      }),
+      env,
+      data: { session: detailsA },
+    })).json();
+    assert.equal(kickRes.success, true);
+    assert.equal(kickRes.isCurrent, false);
+
+    // Device B is now rejected by middleware with 401
+    const bAfterKick = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        headers: { Cookie: cookieB },
+      }),
+      env,
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(bAfterKick.status, 401);
+
+    // Revoke others as Device A -> kicks Device C, keeps Device A alive
+    const revOthersRes = await (await metaOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/meta?action=revokeOthers', {
+        method: 'POST',
+      }),
+      env,
+      data: { session: detailsA },
+    })).json();
+    assert.equal(revOthersRes.revokedCount, 1);
+
+    const cAfter = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        headers: { Cookie: `${SESSION_COOKIE_NAME}=${tokenC}` },
+      }),
+      env,
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(cAfter.status, 401);
+
+    const aAfter = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        headers: { Cookie: cookieA },
+      }),
+      env,
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(aAfter.status, 200);
+  });
+
+  it('skips R2 head() when D1 objects index is complete, and falls back to R2 when missing or incomplete', async () => {
+    const bucket = makeMemoryBucket({
+      'docs/fast.pdf': { bytes: encoder.encode('fastpdf'), etag: 'efast' },
+      'docs/direct.pdf': { bytes: encoder.encode('directpdf'), etag: 'edirect' },
+    });
+    const db = makeFullMemoryD1();
+    db.appMeta.set('index_complete', '1');
+    db.objects.set('docs/fast.pdf', {
+      key: 'docs/fast.pdf',
+      size: 7,
+      etag: 'efast',
+      content_type: 'application/pdf',
+      uploaded_at: '2026-12-29T00:00:00Z',
+      is_dir: 0,
+      sync_token: 'tok1',
+    });
+    const env = { ...TEST_ENV, R2_BUCKET: bucket, DB: db };
+
+    // 1. Hit D1 index -> 0 R2 HEAD calls!
+    const fastRes = await (await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'docs/fast.pdf', ttlSeconds: 3600 }),
+      }),
+      env,
+    })).json();
+    assert.equal(fastRes.success, true);
+    assert.equal(fastRes.source, 'd1');
+    assert.equal(bucket.headCalls, 0);
+
+    // 2. Key missing from D1 index -> falls back to R2 HEAD
+    const fallbackRes = await (await shareApiOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'docs/direct.pdf', ttlSeconds: 3600 }),
+      }),
+      env,
+    })).json();
+    assert.equal(fallbackRes.success, true);
+    assert.equal(fallbackRes.source, 'r2');
+    assert.equal(bucket.headCalls, 1);
+  });
+});
+

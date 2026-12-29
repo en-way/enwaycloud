@@ -499,13 +499,13 @@ export async function hashSharePasscode(passcode, saltHex, env) {
 }
 
 /**
- * 签发带过期时间、随机 jti 与 session_version 的 HMAC-SHA256 v2 会话令牌
+ * 签发带过期时间、随机 jti 与 session_version 的 HMAC-SHA256 v2 会话令牌（并返回结构化元数据）
  * @param {object} env
  * @param {number} ttlSeconds
  * @param {number} sessionVersion
- * @returns {Promise<string>}
+ * @returns {Promise<{ token: string, jti: string, ver: number, exp: number }>}
  */
-export async function signSessionToken(env, ttlSeconds = DEFAULT_SESSION_TTL, sessionVersion = 1) {
+export async function signSessionTokenWithDetails(env, ttlSeconds = DEFAULT_SESSION_TTL, sessionVersion = 1) {
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
   const jti = toBase64Url(crypto.getRandomValues(new Uint8Array(16)));
   const ver = Number.isInteger(sessionVersion) && sessionVersion >= 1 ? sessionVersion : 1;
@@ -514,7 +514,19 @@ export async function signSessionToken(env, ttlSeconds = DEFAULT_SESSION_TTL, se
   const key = await getHmacKey(env);
   const sigBuffer = await crypto.subtle.sign('HMAC', key, encoder.encode(payloadB64));
   const sigB64 = toBase64Url(new Uint8Array(sigBuffer));
-  return `${payloadB64}.${sigB64}`;
+  return { token: `${payloadB64}.${sigB64}`, jti, ver, exp };
+}
+
+/**
+ * 签发带过期时间、随机 jti 与 session_version 的 HMAC-SHA256 v2 会话令牌
+ * @param {object} env
+ * @param {number} ttlSeconds
+ * @param {number} sessionVersion
+ * @returns {Promise<string>}
+ */
+export async function signSessionToken(env, ttlSeconds = DEFAULT_SESSION_TTL, sessionVersion = 1) {
+  const { token } = await signSessionTokenWithDetails(env, ttlSeconds, sessionVersion);
+  return token;
 }
 
 /**

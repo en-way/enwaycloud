@@ -33,7 +33,7 @@
 │   │   ├── upload.js              # 上传队列、普通上传与 10 MB 并发分块上传（含断点续传）
 │   │   ├── vendor-loader.js       # 自托管第三方库按需动态加载器
 │   │   ├── actions.js             # 新建目录、批量删除、移动/重命名与移动弹窗
-│   │   ├── actions/               # mobile.js / share.js / share-manager.js / workspace.js / zip.js
+│   │   ├── actions/               # mobile.js / settings.js / share.js / share-manager.js / workspace.js / zip.js
 │   │   ├── preview.js             # 预览弹窗主协调器
 │   │   └── preview/               # docs.js / image.js / pdf.js / security.js / session.js
 │   └── vendor/                    # 自托管第三方前端库（配 1 年 immutable 缓存，统一带 ?v=）
@@ -46,18 +46,19 @@
 │   ├── s/
 │   │   └── [token].js             # 公开只读单文件直链下载端点（严格 D1 校验、提取码 POST 验证、原子次数限额）
 │   └── api/
-│       ├── _middleware.js         # 全局 D1 会话撤销校验、Fail-Closed、CSRF、CORS、安全响应头与 X-Request-Id
-│       ├── _d1.js                 # D1 统一数据访问层（会话/全局限流/对象索引/星标备注/审计日志/分享联动）
+│       ├── _middleware.js         # 全局 D1 会话撤销校验、活跃设备节流追踪、Fail-Closed、CSRF、CORS 与安全响应头
+│       ├── _d1.js                 # D1 统一数据访问层（会话/活跃设备/全局限流/对象索引/星标备注/审计日志/分享联动）
 │       ├── _utils.js              # 严格 Key 校验、域隔离 HMAC v2 会话/分享/提取码签名、Cookie、ETag 与结构化日志
 │       ├── auth.js                # GET/POST/DELETE /api/auth（D1 全局限流、真登出、revokeAll 一键下线）
 │       ├── files.js               # GET /api/files（D1 索引优先 0 Class A + ?q= 搜索 + 空库回填/降级 R2）
 │       ├── file.js                # /api/file CRUD、Range 缓存与 D1 索引/分享联动
-│       ├── meta.js                # /api/meta（审计日志、文件星标/备注、索引状态与分页同步 R2）
-│       ├── share.js               # GET/POST/DELETE /api/share（D1 分享链接签发、次数上限、提取码、撤销与清理）
+│       ├── meta.js                # /api/meta（已登录设备、审计日志、文件星标/备注、索引状态与分页同步 R2）
+│       ├── share.js               # GET/POST/DELETE /api/share（D1 索引快路径签发、次数上限、提取码、撤销与清理）
 │       └── _file/                 # batch.js / common.js / mime.js / multipart.js
 ├── migrations/
 │   ├── 0001_shares.sql            # Cloudflare D1 share_links 表结构与索引
-│   └── 0002_d1_suite.sql          # PR #11 D1 扩展表（app_meta/revoked_sessions/auth_attempts/objects/file_meta/audit_logs）
+│   ├── 0002_d1_suite.sql          # PR #11 D1 扩展表（app_meta/revoked_sessions/auth_attempts/objects/file_meta/audit_logs）
+│   └── 0003_active_sessions.sql   # PR #12 已登录设备/浏览器会话表（active_sessions，仅存掩码 IP 与地区）
 ├── tests/
 │   ├── backend-api.test.mjs       # 零依赖 node:test 后端单元/安全测试
 │   ├── d1-suite.test.mjs          # 零依赖 node:test D1 全套件测试（会话/限流/提取码/索引/收藏/日志）
@@ -118,7 +119,7 @@ node --test tests/*.test.mjs
 
 1. **创建 Pages 项目**：连接 Git 仓库，Framework preset 选 `None`，Build command 留空，Build output directory 填 `public`。
 2. **创建并隔离预览 R2 桶**：在 **R2** 控制台创建 `enwaycloud-preview`，确保 Preview Deployment 与生产桶 `enwaycloud` 完全隔离。
-3. **初始化 D1 数据库并执行迁移**：绑定 `DB`（`enwaycloud-db`），依次执行 `migrations/0001_shares.sql` 与 `migrations/0002_d1_suite.sql`。
+3. **初始化 D1 数据库并执行迁移**：绑定 `DB`（`enwaycloud-db`），依次执行 `migrations/0001_shares.sql`、`migrations/0002_d1_suite.sql` 与 `migrations/0003_active_sessions.sql`。
 4. **配置 Secret**：在 Pages 环境变量中设置 `DRIVE_PASSWORD` 与独立随机 `SESSION_SECRET`。
 5. **配置平台级防爆破与限流（建议叠加）**：应用层已升级为 D1 全网强一致限流（无 D1 时降级为单机房 `caches.default`）。仍建议在 **Cloudflare Dashboard → Security → WAF → Rate limiting rules** 为 `POST /api/auth` 与 `POST /s/*` 叠加边缘限流规则，拦截恶意流量在进入 Worker 之前。
 6. **收紧 R2 未完成分块回收规则**：Cloudflare R2 存储桶**默认会在 7 天后自动过期未完成的 Multipart 上传**。建议在 **R2 → 存储桶 → Settings → Object lifecycle rules** 添加 `Abort incomplete multipart uploads` = **1 day**，更快释放被中断分块占用的 10 GB 免费额度。
@@ -176,13 +177,16 @@ node --test tests/*.test.mjs
 | `PUT` | `/api/meta?action=note` | Body: `{ key, note: string }`，设置或清除文件备注（≤ `500` 字符） |
 | `GET` | `/api/meta?action=indexStatus` | 查询 D1 `objects` 索引完整性、同步时间、对象数与总大小 |
 | `POST` | `/api/meta?action=syncR2` | Body: `{ cursor?, syncToken? }`，分页将 R2 全量对象同步至 D1（每批最多 5 页 / 5,000 对象），结束后按 `syncToken` 安全清理孤儿记录 |
+| `GET` | `/api/meta?action=sessions` | 获取当前活跃设备/浏览器列表（最多 50 台；仅含掩码 IP、CF 地区与 5 分钟节流活跃时间） |
+| `DELETE` | `/api/meta?action=session&jti=<jti>` | 踢出指定设备（若踢出当前会话则同步清除 `r2_session` Cookie） |
+| `POST` | `/api/meta?action=revokeOthers` | 下线除当前设备外的全部活跃会话，当前浏览器保持登录 |
 
 ### 分享下载链接 `/api/share` 与 `/s/<token>`
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/share` | 需登录 Cookie；返回最近 `200` 条分享记录（含状态 `active`/`expired`/`exhausted`/`revoked`、`revokeReason`、`maxDownloads`、`hasPasscode`、下载次数）与全局统计 |
-| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number, maxDownloads?: number \| null, passcode?: string }`（可选 `1`/`5`/`10` 次上限与 4–6 位字母数字提取码，盐值 HMAC 存储）；免密公开模式返回 `403` |
+| `POST` | `/api/share` | 需登录 Cookie；Body: `{ key: string, ttlSeconds?: number, maxDownloads?: number \| null, passcode?: string }`（D1 索引完整时优先直读 `etag`/`size` 跳过 R2 `head` 往返；可选 `1`/`5`/`10` 次上限与 4–6 位提取码）；免密公开模式返回 `403` |
 | `DELETE` | `/api/share?id=<id>` | 需登录 Cookie；将指定记录标记为已撤销（`revoked_at` + `revoke_reason='manual'`），之后访问返回 `410` |
 | `DELETE` | `/api/share?action=cleanup` | 需登录 Cookie；一键清除所有已撤销、已过期或已达下载上限的历史记录，返回 `{ deletedCount }` |
 | `GET` / `HEAD` / `POST` | `/s/<token>` | 严格模式公开只读直链下载（拒绝 `v: 1` 与未入库记录并返回 `403`；撤销/过期/达上限/文件被覆盖返回 `410`、删除返回 `404`）。带提取码链接在 `GET` 返回无脚本毛玻璃输入页（`HEAD` 返回 `401`），提交 `POST` 验证通过（受 D1 全局限流保护）后直接流式下载；设定 `maxDownloads` 时采用同步原子 `download_count < max_downloads` 校验防并发超发 |

@@ -3,7 +3,7 @@
  * 全局应用状态、DOM 引用缓存与全盘虚拟树持久化读写
  */
 
-import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261229_02';
+import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261229_03';
 
 // 清理历史版本遗留在 localStorage 中的明文密码（安全迁移）
 try {
@@ -105,9 +105,7 @@ export const dom = {
   starredBadge:         $('starred-badge'),
   btnOpenShareManager:  $('btn-open-share-manager'),
   shareActiveBadge:     $('share-active-badge'),
-  btnOpenAuditModal:    $('btn-open-audit-modal'),
-  btnSyncR2Index:       $('btn-sync-r2-index'),
-  btnRevokeAllSessions: $('btn-revoke-all-sessions'),
+  btnOpenSettingsModal: $('btn-open-settings-modal'),
   breadcrumb:           $('breadcrumb'),
   storageBadge:         $('storage-badge'),
   storageBarSegments:   $('storage-bar-segments'),
@@ -248,6 +246,7 @@ export const dom = {
   shareLimitGroup:    $('share-limit-group'),
   sharePasscodeInput: $('share-passcode-input'),
   btnRegenerateShare: $('btn-regenerate-share'),
+  shareDirtyHint:     $('share-dirty-hint'),
   shareStatus:        $('share-status'),
   shareError:         $('share-error'),
   shareResults:       $('share-results'),
@@ -269,14 +268,38 @@ export const dom = {
   btnShareManagerClose:     $('btn-share-manager-close'),
   btnShareManagerDone:      $('btn-share-manager-done'),
 
-  auditModal:         $('audit-modal'),
-  auditStatus:        $('audit-status'),
-  auditError:         $('audit-error'),
-  auditList:          $('audit-list'),
-  btnAuditRefresh:    $('btn-audit-refresh'),
-  btnAuditClear:      $('btn-audit-clear'),
-  btnAuditClose:      $('btn-audit-close'),
-  btnAuditDone:       $('btn-audit-done'),
+  settingsModal:           $('settings-modal'),
+  settingsTabs:            $('settings-tabs'),
+  settingsPanelDevices:    $('settings-panel-devices'),
+  settingsPanelAudit:      $('settings-panel-audit'),
+  settingsPanelStorage:    $('settings-panel-storage'),
+  settingsPanelSecurity:   $('settings-panel-security'),
+  btnSettingsClose:        $('btn-settings-close'),
+  btnSettingsDone:         $('btn-settings-done'),
+  sessionsSummary:         $('sessions-summary'),
+  sessionsStatus:          $('sessions-status'),
+  sessionsError:           $('sessions-error'),
+  sessionsList:            $('sessions-list'),
+  btnSessionsRefresh:      $('btn-sessions-refresh'),
+  btnSessionsRevokeOthers: $('btn-sessions-revoke-others'),
+  auditStatus:             $('audit-status'),
+  auditError:              $('audit-error'),
+  auditList:               $('audit-list'),
+  btnAuditRefresh:         $('btn-audit-refresh'),
+  btnAuditClear:           $('btn-audit-clear'),
+  indexStatusComplete:     $('index-status-complete'),
+  indexStatusCount:        $('index-status-count'),
+  indexStatusSize:         $('index-status-size'),
+  indexStatusSyncedAt:     $('index-status-synced-at'),
+  indexStatusError:        $('index-status-error'),
+  btnIndexStatusRefresh:   $('btn-index-status-refresh'),
+  btnSyncR2Index:          $('btn-sync-r2-index'),
+  defaultShareTtlGroup:    $('default-share-ttl-group'),
+  defaultShareLimitGroup:  $('default-share-limit-group'),
+  btnResetShareDefaults:   $('btn-reset-share-defaults'),
+  settingsSessionVersion:  $('settings-session-version'),
+  btnSecurityRevokeOthers: $('btn-security-revoke-others'),
+  btnRevokeAllSessions:    $('btn-revoke-all-sessions'),
 
   noteModal:          $('note-modal'),
   noteForm:           $('note-form'),
@@ -303,7 +326,7 @@ export function syncBodyScrollLock() {
     isModalVisible(dom.previewModal) ||
     isModalVisible(dom.shareModal) ||
     isModalVisible(dom.shareManagerModal) ||
-    isModalVisible(dom.auditModal) ||
+    isModalVisible(dom.settingsModal) ||
     isModalVisible(dom.noteModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||

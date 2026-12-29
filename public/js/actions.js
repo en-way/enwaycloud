@@ -9,25 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_02';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_02';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_02';
+} from './config.js?v=20261229_03';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_03';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_03';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261229_02';
+} from './cache.js?v=20261229_03';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20261229_02';
+} from './ui.js?v=20261229_03';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261229_02';
+} from './actions/zip.js?v=20261229_03';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -36,28 +36,31 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261229_02';
+} from './actions/mobile.js?v=20261229_03';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261229_02';
+} from './actions/share.js?v=20261229_03';
 import {
   openShareManagerModal,
   closeShareManagerModal,
   refreshShareBadge,
   registerShareManagerHandlers,
-} from './actions/share-manager.js?v=20261229_02';
+} from './actions/share-manager.js?v=20261229_03';
 import {
   loadFileMetaMap,
   toggleFileStar,
   openNoteModal,
   closeNoteModal,
-  openAuditModal,
-  closeAuditModal,
   moveFileMetaEntries,
   removeFileMetaEntries,
   registerWorkspaceHandlers,
-} from './actions/workspace.js?v=20261229_02';
+} from './actions/workspace.js?v=20261229_03';
+import {
+  openSettingsModal,
+  closeSettingsModal,
+  registerSettingsHandlers,
+} from './actions/settings.js?v=20261229_03';
 
 export {
   deduplicateSelectedKeys,
@@ -80,8 +83,9 @@ export {
   toggleFileStar,
   openNoteModal,
   closeNoteModal,
-  openAuditModal,
-  closeAuditModal,
+  openSettingsModal,
+  closeSettingsModal,
+  registerSettingsHandlers,
   registerWorkspaceHandlers,
 };
 

@@ -5,26 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261229_02" />
-  <link rel="modulepreload" href="/js/config.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/state.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/api.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/cache.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/ui.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/preview.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/upload.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/actions.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_02" />
-  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_02" />
+  <link rel="stylesheet" href="/style.css?v=20261229_03" />
+  <link rel="modulepreload" href="/js/config.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/state.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/api.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/cache.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/ui.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/preview.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/upload.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/actions/settings.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/actions.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_03" />
+  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_03" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📁</text></svg>" />
 </head>
 <body>
@@ -173,14 +174,12 @@
             <span>分享管理</span>
             <span id="share-active-badge" class="sidebar-share-badge" hidden>0</span>
           </button>
-          <button type="button" id="btn-open-audit-modal" class="sidebar-nav-item sidebar-share-btn">
+          <button type="button" id="btn-open-settings-modal" class="sidebar-nav-item sidebar-share-btn">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-              <polyline points="14 2 14 8 20 8"/>
-              <line x1="8" y1="13" x2="16" y2="13"/>
-              <line x1="8" y1="17" x2="13" y2="17"/>
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
             </svg>
-            <span>操作日志</span>
+            <span>设置</span>
           </button>
         </div>
 
@@ -201,11 +200,6 @@
             <div class="storage-bar-fill" id="storage-bar-fill"></div>
           </div>
           <div class="storage-legend" id="storage-legend"></div>
-        </div>
-
-        <div class="sidebar-tools-row">
-          <button id="btn-sync-r2-index" class="btn btn-secondary btn-xs sidebar-tool-btn" type="button" title="从 R2 全量同步文件索引至 D1">同步 R2</button>
-          <button id="btn-revoke-all-sessions" class="btn btn-danger-ghost btn-xs sidebar-tool-btn" type="button" title="下线全部已登录设备（含当前设备）">下线全端</button>
         </div>
 
         <button id="btn-logout-drawer" class="btn btn-ghost btn-block sidebar-logout-btn" type="button" title="锁定并退出">
@@ -909,6 +903,7 @@
           <input type="text" id="share-passcode-input" class="input share-passcode-input" maxlength="6" placeholder="例如：8866 或 ab12" autocomplete="off" spellcheck="false" />
           <button type="button" id="btn-regenerate-share" class="btn btn-secondary btn-sm">应用并生成</button>
         </div>
+        <p id="share-dirty-hint" class="share-dirty-hint" hidden>已修改选项，点击「应用并生成」更新下载链接</p>
       </div>
 
       <p id="share-status" class="share-status" aria-live="polite" hidden></p>
@@ -975,16 +970,16 @@
   </div>
 
   <!-- ═══════════════════════════════════════════════
-       操作审计日志 Modal
+       统一设置 Modal（登录设备 / 操作日志 / 存储与索引 / 安全与默认）
   ═══════════════════════════════════════════════ -->
-  <div id="audit-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="audit-modal-title">
-    <div class="modal-box audit-modal-box">
+  <div id="settings-modal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+    <div class="modal-box settings-modal-box">
       <div class="share-manager-header">
         <div>
-          <h2 id="audit-modal-title" class="share-modal-title">操作审计日志</h2>
-          <p class="share-manager-subtitle">自动保留最近 30 天内最多 500 条关键操作记录（IP 已哈希脱敏）</p>
+          <h2 id="settings-modal-title" class="share-modal-title">设置</h2>
+          <p class="share-manager-subtitle">管理已登录设备、查看操作日志、同步 D1 索引与默认分享配置</p>
         </div>
-        <button type="button" id="btn-audit-close" class="btn-icon" aria-label="关闭操作日志" title="关闭">
+        <button type="button" id="btn-settings-close" class="btn-icon" aria-label="关闭设置弹窗" title="关闭">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"/>
             <line x1="6" y1="6" x2="18" y2="18"/>
@@ -992,20 +987,117 @@
         </button>
       </div>
 
-      <div class="share-manager-toolbar">
-        <span class="share-stat-note">登录 / 下线 / 上传 / 删除 / 移动 / 分享 / 同步</span>
-        <div class="share-manager-toolbar-actions">
-          <button type="button" id="btn-audit-refresh" class="btn btn-secondary btn-xs">刷新</button>
-          <button type="button" id="btn-audit-clear" class="btn btn-danger-ghost btn-xs" disabled>清空日志</button>
-        </div>
+      <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="设置分类">
+        <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="devices" aria-selected="true" aria-controls="settings-panel-devices">登录设备</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="audit" aria-selected="false" aria-controls="settings-panel-audit">操作日志</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="storage" aria-selected="false" aria-controls="settings-panel-storage">存储与索引</button>
+        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="security" aria-selected="false" aria-controls="settings-panel-security">安全与默认</button>
       </div>
 
-      <p id="audit-status" class="share-status" aria-live="polite" hidden></p>
-      <p id="audit-error" class="error-text" role="alert" hidden></p>
-      <div id="audit-list" class="audit-list" role="region" aria-label="操作日志列表"></div>
+      <!-- Tab 1: 登录设备 -->
+      <section id="settings-panel-devices" class="settings-panel" role="tabpanel">
+        <div class="share-manager-toolbar">
+          <span id="sessions-summary" class="share-stat-note">正在读取活跃设备...</span>
+          <div class="share-manager-toolbar-actions">
+            <button type="button" id="btn-sessions-refresh" class="btn btn-secondary btn-xs">刷新</button>
+            <button type="button" id="btn-sessions-revoke-others" class="btn btn-danger-ghost btn-xs" disabled>下线其他设备</button>
+          </div>
+        </div>
+        <p id="sessions-status" class="share-status" aria-live="polite" hidden></p>
+        <p id="sessions-error" class="error-text" role="alert" hidden></p>
+        <div id="sessions-list" class="settings-session-list" role="region" aria-label="已登录设备列表"></div>
+        <p class="share-note">仅保存掩码 IP（IPv4 <code>a.b.*.*</code> / IPv6 <code>/64</code>）与粗粒度地区，不保存原始完整 IP。活跃时间按 5 分钟节流更新。</p>
+      </section>
+
+      <!-- Tab 2: 操作日志 -->
+      <section id="settings-panel-audit" class="settings-panel" role="tabpanel" hidden>
+        <div class="share-manager-toolbar">
+          <span class="share-stat-note">自动保留最近 30 天内最多 500 条记录（IP 已哈希脱敏）</span>
+          <div class="share-manager-toolbar-actions">
+            <button type="button" id="btn-audit-refresh" class="btn btn-secondary btn-xs">刷新</button>
+            <button type="button" id="btn-audit-clear" class="btn btn-danger-ghost btn-xs" disabled>清空日志</button>
+          </div>
+        </div>
+        <p id="audit-status" class="share-status" aria-live="polite" hidden></p>
+        <p id="audit-error" class="error-text" role="alert" hidden></p>
+        <div id="audit-list" class="audit-list" role="region" aria-label="操作日志列表"></div>
+      </section>
+
+      <!-- Tab 3: 存储与索引 -->
+      <section id="settings-panel-storage" class="settings-panel" role="tabpanel" hidden>
+        <div class="settings-index-grid">
+          <div class="settings-stat-card">
+            <span class="settings-stat-label">索引状态</span>
+            <span id="index-status-complete" class="settings-stat-value">—</span>
+          </div>
+          <div class="settings-stat-card">
+            <span class="settings-stat-label">已索引对象数</span>
+            <span id="index-status-count" class="settings-stat-value">—</span>
+          </div>
+          <div class="settings-stat-card">
+            <span class="settings-stat-label">对象总大小</span>
+            <span id="index-status-size" class="settings-stat-value">—</span>
+          </div>
+          <div class="settings-stat-card">
+            <span class="settings-stat-label">最近同步时间</span>
+            <span id="index-status-synced-at" class="settings-stat-value">—</span>
+          </div>
+        </div>
+        <p id="index-status-error" class="error-text" role="alert" hidden></p>
+        <div class="settings-card-section">
+          <div class="settings-section-header">
+            <h3 class="settings-section-title">校准 R2 → D1 文件索引</h3>
+            <div class="share-manager-toolbar-actions">
+              <button type="button" id="btn-index-status-refresh" class="btn btn-secondary btn-xs">刷新状态</button>
+              <button type="button" id="btn-sync-r2-index" class="btn btn-primary btn-xs">立即同步 R2</button>
+            </div>
+          </div>
+          <p class="settings-section-desc">网页端上传、移动和删除会自动更新 D1 索引；若曾在 Cloudflare R2 控制台直接修改文件，请点击「立即同步 R2」执行增量校准并清理孤儿记录。</p>
+        </div>
+      </section>
+
+      <!-- Tab 4: 安全与默认 -->
+      <section id="settings-panel-security" class="settings-panel" role="tabpanel" hidden>
+        <div class="settings-card-section">
+          <div class="settings-section-header">
+            <h3 class="settings-section-title">默认分享配置（仅存当前浏览器）</h3>
+            <button type="button" id="btn-reset-share-defaults" class="btn btn-ghost btn-xs">恢复默认</button>
+          </div>
+          <div class="share-section">
+            <span id="default-share-ttl-label" class="share-label">默认有效期</span>
+            <div id="default-share-ttl-group" class="share-ttl-group" role="group" aria-labelledby="default-share-ttl-label">
+              <button type="button" class="share-ttl-btn" data-default-share-ttl="3600" aria-pressed="false">1 小时</button>
+              <button type="button" class="share-ttl-btn active" data-default-share-ttl="86400" aria-pressed="true">24 小时</button>
+              <button type="button" class="share-ttl-btn" data-default-share-ttl="604800" aria-pressed="false">7 天</button>
+              <button type="button" class="share-ttl-btn" data-default-share-ttl="2592000" aria-pressed="false">30 天</button>
+            </div>
+          </div>
+          <div class="share-section" style="margin-bottom: 0;">
+            <span id="default-share-limit-label" class="share-label">默认下载次数限制</span>
+            <div id="default-share-limit-group" class="share-ttl-group" role="group" aria-labelledby="default-share-limit-label">
+              <button type="button" class="share-ttl-btn active" data-default-share-limit="" aria-pressed="true">不限</button>
+              <button type="button" class="share-ttl-btn" data-default-share-limit="1" aria-pressed="false">1 次</button>
+              <button type="button" class="share-ttl-btn" data-default-share-limit="5" aria-pressed="false">5 次</button>
+              <button type="button" class="share-ttl-btn" data-default-share-limit="10" aria-pressed="false">10 次</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-card-section is-danger">
+          <div class="settings-section-header">
+            <h3 class="settings-section-title">会话安全控制</h3>
+            <span id="settings-session-version" class="settings-current-badge">v1</span>
+          </div>
+          <p class="settings-section-desc">无需修改访问密码即可立即作废其他设备或全部已登录设备的会话凭证。</p>
+          <div class="settings-danger-actions">
+            <button type="button" id="btn-security-revoke-others" class="btn btn-secondary btn-sm">下线其他设备</button>
+            <button type="button" id="btn-revoke-all-sessions" class="btn btn-danger-ghost btn-sm">下线全部设备（含当前）</button>
+          </div>
+        </div>
+      </section>
 
       <div class="modal-actions">
-        <button type="button" id="btn-audit-done" class="btn btn-secondary">关闭</button>
+        <button type="button" id="btn-settings-done" class="btn btn-secondary">关闭</button>
       </div>
     </div>
   </div>
@@ -1043,6 +1135,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261229_02"></script>
+  <script type="module" src="/app.js?v=20261229_03"></script>
 </body>
 </html>

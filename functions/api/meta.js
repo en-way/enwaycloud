@@ -9,6 +9,9 @@
  * PUT    /api/meta?action=note               → Body: { key, note: string }
  * GET    /api/meta?action=indexStatus        → D1 对象索引状态
  * POST   /api/meta?action=syncR2             → Body: { cursor?, syncToken?, reset? } 分页同步 R2 → D1
+ * GET    /api/meta?action=sessions           → 已登录设备/浏览器列表（掩码 IP + 地区 + 活跃时间）
+ * DELETE /api/meta?action=session&jti=<jti>  → 踢出指定设备（踢出自己时同时清 Cookie）
+ * POST   /api/meta?action=revokeOthers       → 下线除当前设备外的全部活跃会话
  */
 
 import {
@@ -17,6 +20,7 @@ import {
   readTextWithLimit,
   logStructured,
   toBase64Url,
+  buildClearSessionCookie,
 } from './_utils.js';
 import {
   listAuditLogs,
@@ -29,6 +33,11 @@ import {
   upsertIndexedObjectsBatch,
   deleteOrphanIndexedObjects,
   markObjectIndexState,
+  getCurrentSessionVersion,
+  listActiveSessions,
+  revokeSingleActiveSession,
+  revokeOtherActiveSessions,
+  SESSION_JTI_RE,
   MAX_FILE_NOTE_LENGTH,
 } from './_d1.js';
 
@@ -195,6 +204,61 @@ export async function onRequest(context) {
         objectCount: meta.objectCount,
         totalSize: meta.totalSize,
       });
+    }
+
+    // 7. 已登录设备/浏览器会话列表
+    if (action === 'sessions') {
+      if (method !== 'GET') {
+        return jsonResponse({ error: `不支持的请求方法: ${method}` }, 405, { Allow: 'GET' });
+      }
+      const currentJti = context?.data?.session?.jti || '';
+      const sessionVersion = context?.data?.session?.ver || await getCurrentSessionVersion(env.DB);
+      const sessions = await listActiveSessions(env.DB, currentJti, sessionVersion, 50);
+      return jsonResponse({ sessions, count: sessions.length, sessionVersion });
+    }
+
+    // 8. 踢出单台指定设备
+    if (action === 'session') {
+      if (method !== 'DELETE') {
+        return jsonResponse({ error: `不支持的请求方法: ${method}` }, 405, { Allow: 'DELETE' });
+      }
+      const targetJti = (url.searchParams.get('jti') || '').trim();
+      if (!SESSION_JTI_RE.test(targetJti)) {
+        return jsonResponse({ error: '无效的会话标识' }, 400);
+      }
+      const result = await revokeSingleActiveSession(env.DB, targetJti);
+      if (!result.found) {
+        return jsonResponse({ error: '未找到该设备会话记录或已过期' }, 404);
+      }
+      const currentJti = context?.data?.session?.jti || '';
+      const isCurrent = Boolean(currentJti && targetJti === currentJti);
+      recordAuditLog(context, env, request, {
+        action: 'auth.session_kicked',
+        detail: isCurrent ? '踢出当前设备会话' : `下线设备 ${targetJti.slice(0, 8)}`,
+      });
+      return jsonResponse(
+        { success: true, jti: targetJti, isCurrent, alreadyRevoked: Boolean(result.alreadyRevoked) },
+        200,
+        isCurrent ? { 'Set-Cookie': buildClearSessionCookie(request.url) } : {}
+      );
+    }
+
+    // 9. 下线除当前设备外的全部活跃会话
+    if (action === 'revokeOthers') {
+      if (method !== 'POST') {
+        return jsonResponse({ error: `不支持的请求方法: ${method}` }, 405, { Allow: 'POST' });
+      }
+      const currentJti = context?.data?.session?.jti || '';
+      if (!currentJti) {
+        return jsonResponse({ error: '当前会话不支持保留，请使用下线全部设备' }, 400);
+      }
+      const sessionVersion = context?.data?.session?.ver || await getCurrentSessionVersion(env.DB);
+      const revokedCount = await revokeOtherActiveSessions(env.DB, currentJti, sessionVersion);
+      recordAuditLog(context, env, request, {
+        action: 'auth.revoke_others',
+        detail: `下线其他设备 ${revokedCount} 台`,
+      });
+      return jsonResponse({ success: true, revokedCount });
     }
 
     return jsonResponse({ error: `未知的 action: ${action}` }, 400);

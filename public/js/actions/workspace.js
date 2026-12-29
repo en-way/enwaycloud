@@ -7,14 +7,14 @@ import {
   API,
   getFileName,
   escapeHtml,
-} from '../config.js?v=20261229_02';
+} from '../config.js?v=20261229_03';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20261229_02';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_02';
+} from '../state.js?v=20261229_03';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_03';
 
 let workspaceHandlers = {
   onBeforeOpen: () => {},
@@ -32,6 +32,8 @@ const AUDIT_ACTION_LABELS = {
   'auth.login_ok':     '登录成功',
   'auth.login_fail':   '登录失败',
   'auth.logout':       '退出登录',
+  'auth.session_kicked': '下线设备',
+  'auth.revoke_others': '下线他端',
   'auth.revoke_all':   '下线全端',
   'file.upload':       '上传文件',
   'folder.mkdir':      '新建目录',
@@ -332,7 +334,7 @@ export function closeAuditModal() {
   closeOverlayModal(dom.auditModal);
 }
 
-async function handleClearAuditLogs() {
+export async function handleClearAuditLogs() {
   const reqEpoch = state.authEpoch;
   const confirmed = await showConfirm(
     '清空操作日志？',
@@ -435,14 +437,6 @@ dom.btnFilterStarred?.addEventListener('click', () => {
   workspaceHandlers.onBeforeOpen?.();
   workspaceHandlers.onToggleStarredFilter?.();
 });
-dom.btnOpenAuditModal?.addEventListener('click', openAuditModal);
-dom.btnAuditClose?.addEventListener('click', closeAuditModal);
-dom.btnAuditDone?.addEventListener('click', closeAuditModal);
-dom.btnAuditRefresh?.addEventListener('click', loadAuditLogs);
-dom.btnAuditClear?.addEventListener('click', handleClearAuditLogs);
-dom.auditModal?.addEventListener('click', e => {
-  if (e.target === dom.auditModal) closeAuditModal();
-});
 
 dom.noteForm?.addEventListener('submit', submitNoteForm);
 dom.btnNoteCancel?.addEventListener('click', closeNoteModal);
@@ -450,9 +444,6 @@ dom.btnNoteClose?.addEventListener('click', closeNoteModal);
 dom.noteModal?.addEventListener('click', e => {
   if (e.target === dom.noteModal) closeNoteModal();
 });
-
-dom.btnSyncR2Index?.addEventListener('click', triggerSyncR2Index);
-dom.btnRevokeAllSessions?.addEventListener('click', triggerRevokeAllSessions);
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('auth:logout', () => {

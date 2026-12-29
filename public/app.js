@@ -2,9 +2,9 @@
  * public/app.js — R2 云盘前端入口协调模块 (原生 ES Modules · HttpOnly Cookie 会话版)
  */
 
-import { API, DIR_CACHE_TTL } from './js/config.js?v=20261229_02';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261229_02';
-import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261229_02';
+import { API, DIR_CACHE_TTL } from './js/config.js?v=20261229_03';
+import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261229_03';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261229_03';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -13,7 +13,7 @@ import {
   updateStorageUI,
   bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
-} from './js/cache.js?v=20261229_02';
+} from './js/cache.js?v=20261229_03';
 import {
   setLoading,
   renderBreadcrumb,
@@ -30,9 +30,9 @@ import {
   expandAncestors,
   setSearchQuery,
   clearSearchState,
-} from './js/ui.js?v=20261229_02';
-import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261229_02';
-import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20261229_02';
+} from './js/ui.js?v=20261229_03';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261229_03';
+import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20261229_03';
 import {
   closeMkdirModal,
   closeRenameModal,
@@ -44,7 +44,8 @@ import {
   registerShareManagerHandlers,
   loadFileMetaMap,
   closeNoteModal,
-  closeAuditModal,
+  closeSettingsModal,
+  registerSettingsHandlers,
   registerWorkspaceHandlers,
   runSingleItemAction,
   openRowSheet,
@@ -54,12 +55,25 @@ import {
   isFabMenuOpen,
   abortActiveZipDownload,
   registerActionNavHandlers,
-} from './js/actions.js?v=20261229_02';
+} from './js/actions.js?v=20261229_03';
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });
 registerPreviewShareHandler(file => openShareModal(file));
 registerShareManagerHandlers({ onBeforeOpen: () => { closeUploadMenu(); closeDrawer(); } });
+const forceSignOutToLogin = () => {
+  state.authEpoch++;
+  loadSeq++;
+  inFlightRequests.clear();
+  abortActiveZipDownload(false);
+  closeAllOverlays();
+  resetClientSessionState();
+  showLogin();
+};
+registerSettingsHandlers({
+  onBeforeOpen: () => { closeUploadMenu(); closeDrawer(); },
+  onCurrentSessionRevoked: forceSignOutToLogin,
+});
 registerWorkspaceHandlers({
   onBeforeOpen: () => { closeUploadMenu(); closeDrawer(); },
   onMetaChanged: () => renderFileList(),
@@ -67,15 +81,7 @@ registerWorkspaceHandlers({
     clearDirCache();
     loadFiles(state.currentPrefix, true);
   },
-  onRevokedAll: () => {
-    state.authEpoch++;
-    loadSeq++;
-    inFlightRequests.clear();
-    abortActiveZipDownload(false);
-    closeAllOverlays();
-    resetClientSessionState();
-    showLogin();
-  },
+  onRevokedAll: forceSignOutToLogin,
   onToggleStarredFilter: () => {
     state.typeFilter = state.typeFilter === 'starred' ? 'all' : 'starred';
     clearSearchState();
@@ -140,7 +146,7 @@ function closeAllOverlays() {
   closeSortMenu();
   closeShareModal();
   closeShareManagerModal();
-  closeAuditModal();
+  closeSettingsModal();
   closeNoteModal();
   closePreview();
   closeMkdirModal();
@@ -564,7 +570,7 @@ document.addEventListener('keydown', e => {
     // 严格按视觉层级从顶到底响应：二次确认弹窗始终最高优先，杜绝误关底层预览弹窗
     if (isModalVisible(dom.confirmModal))      { dom.btnConfirmCancel?.click(); return; }
     if (isModalVisible(dom.noteModal))         { closeNoteModal(); return; }
-    if (isModalVisible(dom.auditModal))        { closeAuditModal(); return; }
+    if (isModalVisible(dom.settingsModal))     { closeSettingsModal(); return; }
     if (isModalVisible(dom.shareManagerModal)) { closeShareManagerModal(); return; }
     if (isModalVisible(dom.shareModal))        { closeShareModal(); return; }
     if (isModalVisible(dom.renameModal))       { closeRenameModal(); return; }
@@ -587,7 +593,7 @@ document.addEventListener('keydown', e => {
     isModalVisible(dom.previewModal) ||
     isModalVisible(dom.shareModal) ||
     isModalVisible(dom.shareManagerModal) ||
-    isModalVisible(dom.auditModal) ||
+    isModalVisible(dom.settingsModal) ||
     isModalVisible(dom.noteModal) ||
     isModalVisible(dom.confirmModal) ||
     isModalVisible(dom.mkdirModal) ||
