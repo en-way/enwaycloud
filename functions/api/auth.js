@@ -18,6 +18,7 @@ import {
   buildClearSessionCookie,
   readTextWithLimit,
   normalizeIpForRateLimit,
+  logStructured,
   DEFAULT_SESSION_TTL,
   SESSION_COOKIE_NAME,
 } from './_utils.js';
@@ -27,10 +28,10 @@ import {
   revokeSessionJti,
   upsertActiveSession,
   hashIpOrRateKey,
-  readRateLimit,
   incrementRateLimit,
   clearRateLimit,
   recordAuditLog,
+  runD1SideEffect,
 } from './_d1.js';
 
 export { normalizeIpForRateLimit };
@@ -98,20 +99,31 @@ export async function onRequestGet({ env }) {
   return jsonResponse({ ok: true, publicMode, message: 'Authenticated' }, 200);
 }
 
-async function recordAuthFailure(context, request, env, cache, rlCacheKey, d1RateKey, failState, emptyPassword = false) {
+function buildRateLimitedResponse(resetAt) {
+  const retryAfter = Math.max(1, Math.ceil((Number(resetAt || Date.now()) - Date.now()) / 1000));
+  const mins = Math.max(1, Math.ceil(retryAfter / 60));
+  return jsonResponse(
+    {
+      error: 'Too Many Requests',
+      message: `登录失败次数过多，请 ${mins} 分钟后再试`,
+      retryAfter,
+    },
+    429,
+    { 'Retry-After': String(retryAfter) }
+  );
+}
+
+async function recordAuthFailure(context, request, env, cache, rlCacheKey, d1Attempt, cacheFailState, emptyPassword = false) {
   let nextCount;
   let nextResetAt;
-  if (env.DB) {
-    const updated = await incrementRateLimit(env.DB, d1RateKey, AUTH_WINDOW_SECONDS).catch(() => null);
-    if (updated) {
-      nextCount = updated.count;
-      nextResetAt = updated.resetAt;
-    }
-  }
-  if (nextCount === undefined) {
+  if (d1Attempt) {
+    // D1 路径已在密码校验前原子递增，此处直接使用当前计数
+    nextCount = d1Attempt.count;
+    nextResetAt = d1Attempt.resetAt;
+  } else {
     const now = Date.now();
-    nextCount = (failState.resetAt > now ? failState.count : 0) + 1;
-    nextResetAt = failState.resetAt > now ? failState.resetAt : (now + AUTH_WINDOW_SECONDS * 1000);
+    nextCount = (cacheFailState.resetAt > now ? cacheFailState.count : 0) + 1;
+    nextResetAt = cacheFailState.resetAt > now ? cacheFailState.resetAt : (now + AUTH_WINDOW_SECONDS * 1000);
     await writeCacheFailureState(cache, rlCacheKey, nextCount, nextResetAt);
   }
 
@@ -126,17 +138,7 @@ async function recordAuthFailure(context, request, env, cache, rlCacheKey, d1Rat
   }
 
   if (nextCount >= MAX_AUTH_FAILURES) {
-    const retryAfter = Math.max(1, Math.ceil((nextResetAt - Date.now()) / 1000));
-    const mins = Math.max(1, Math.ceil(retryAfter / 60));
-    return jsonResponse(
-      {
-        error: 'Too Many Requests',
-        message: `登录失败次数过多，请 ${mins} 分钟后再试`,
-        retryAfter,
-      },
-      429,
-      { 'Retry-After': String(retryAfter) }
-    );
+    return buildRateLimitedResponse(nextResetAt);
   }
 
   return jsonResponse(
@@ -147,6 +149,7 @@ async function recordAuthFailure(context, request, env, cache, rlCacheKey, d1Rat
 
 export async function onRequestPost(context) {
   const { request, env } = context;
+  const requestId = context?.data?.requestId || '';
   const url = new URL(request.url);
 
   // 一键下线全部设备（已经过 _middleware.js 会话鉴权保护）
@@ -182,25 +185,27 @@ export async function onRequestPost(context) {
   const rlCacheKey = env.DB ? null : await buildCacheRateLimitKey(request, env, clientIp);
   const d1RateKey = env.DB ? await hashIpOrRateKey('auth', clientIp, env) : null;
 
-  let failState = { count: 0, resetAt: 0 };
+  let d1Attempt = null;
+  let cacheFailState = { count: 0, resetAt: 0 };
   if (env.DB) {
-    failState = await readRateLimit(env.DB, d1RateKey).catch(() => ({ count: 0, resetAt: 0 }));
+    // 原子前置递增限流（封死并发爆破窗口）；D1 异常时 Fail-Closed 返回 503
+    try {
+      d1Attempt = await incrementRateLimit(env.DB, d1RateKey, AUTH_WINDOW_SECONDS);
+    } catch (err) {
+      logStructured('warn', 'auth.rate_limit_failed', {
+        requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return jsonResponse({ error: 'Service Unavailable', message: '限流服务暂时不可用，请稍后重试' }, 503);
+    }
+    if (Number(d1Attempt.count || 0) > MAX_AUTH_FAILURES) {
+      return buildRateLimitedResponse(d1Attempt.resetAt);
+    }
   } else {
-    failState = await readCacheFailureState(cache, rlCacheKey);
-  }
-
-  if (failState.count >= MAX_AUTH_FAILURES && failState.resetAt > Date.now()) {
-    const retryAfter = Math.max(1, Math.ceil((failState.resetAt - Date.now()) / 1000));
-    const mins = Math.max(1, Math.ceil(retryAfter / 60));
-    return jsonResponse(
-      {
-        error: 'Too Many Requests',
-        message: `登录失败次数过多，请 ${mins} 分钟后再试`,
-        retryAfter,
-      },
-      429,
-      { 'Retry-After': String(retryAfter) }
-    );
+    cacheFailState = await readCacheFailureState(cache, rlCacheKey);
+    if (cacheFailState.count >= MAX_AUTH_FAILURES && cacheFailState.resetAt > Date.now()) {
+      return buildRateLimitedResponse(cacheFailState.resetAt);
+    }
   }
 
   const contentLength = Number(request.headers.get('Content-Length'));
@@ -232,12 +237,12 @@ export async function onRequestPost(context) {
 
   const password = typeof body.password === 'string' ? body.password : '';
   if (!password) {
-    return await recordAuthFailure(context, request, env, cache, rlCacheKey, d1RateKey, failState, true);
+    return await recordAuthFailure(context, request, env, cache, rlCacheKey, d1Attempt, cacheFailState, true);
   }
 
   const matched = await timingSafeEqualStr(password, env.DRIVE_PASSWORD);
   if (!matched) {
-    return await recordAuthFailure(context, request, env, cache, rlCacheKey, d1RateKey, failState, false);
+    return await recordAuthFailure(context, request, env, cache, rlCacheKey, d1Attempt, cacheFailState, false);
   }
 
   if (env.DB) {
@@ -249,12 +254,14 @@ export async function onRequestPost(context) {
   const sessionVersion = env.DB ? await getCurrentSessionVersion(env.DB).catch(() => 1) : 1;
   const { token, jti, ver, exp } = await signSessionTokenWithDetails(env, DEFAULT_SESSION_TTL, sessionVersion);
   if (env.DB) {
-    await upsertActiveSession(env.DB, {
-      jti,
-      sessionVersion: ver,
-      expiresAt: exp,
-      request,
-    }).catch(() => {});
+    await runD1SideEffect(requestId, 'auth.upsert_active_session', () =>
+      upsertActiveSession(env.DB, {
+        jti,
+        sessionVersion: ver,
+        expiresAt: exp,
+        request,
+      })
+    );
   }
   recordAuditLog(context, env, request, { action: 'auth.login_ok', detail: '密码登录成功' });
   return jsonResponse(

@@ -53,13 +53,18 @@ export async function onRequestGet(context) {
       if (!env.DB) {
         return jsonResponse({ error: 'D1 数据库绑定 (DB) 未配置，暂不支持服务端搜索' }, 503);
       }
-      const files = await searchIndexedObjects(env.DB, searchQuery, 200);
+      const [indexMeta, searchRes] = await Promise.all([
+        getObjectIndexMeta(env.DB),
+        searchIndexedObjects(env.DB, searchQuery, 200),
+      ]);
       return jsonResponse({
         query: searchQuery,
         source: 'd1',
+        indexComplete: indexMeta.complete,
         folders: [],
-        files,
-        truncated: files.length >= 200,
+        files: searchRes.files,
+        truncated: searchRes.truncated,
+        totalCount: searchRes.files.length,
       }, 200, { 'Cache-Control': 'private, no-cache' });
     }
 
@@ -82,15 +87,21 @@ export async function onRequestGet(context) {
             }, 200, { 'Cache-Control': 'private, no-cache' });
           }
           const dirData = await queryIndexedDir(env.DB, prefix, limit);
-          return jsonResponse({
-            ...dirData,
-            source: 'd1',
-            indexSyncedAt: indexMeta.syncedAt,
-          }, 200, { 'Cache-Control': 'private, no-cache' });
+          if (!dirData.queryTruncated) {
+            const { queryTruncated: _qt, ...publicDir } = dirData;
+            return jsonResponse({
+              ...publicDir,
+              source: 'd1',
+              indexSyncedAt: indexMeta.syncedAt,
+            }, 200, { 'Cache-Control': 'private, no-cache' });
+          }
+          // 后代对象超过 5,000 行上限时自动回退 R2 delimiter 查询，确保不遗漏同级目录或文件
+          logStructured('info', 'files.d1_dir_cap_fallback', { requestId, prefix });
         }
 
         // 首次空库自动无缝回填（仅当整盘 <= 1,000 对象时一次完成；> 1,000 对象提示用户点击「同步 R2」）
-        if (isAll) {
+        if (isAll && !indexMeta.complete) {
+          const safeBeforeIso = new Date(Date.now() - 60_000).toISOString();
           const listed = await env.R2_BUCKET.list({ limit: 1000 });
           const rawObjects = listed.objects || [];
           const objects = rawObjects.map(obj => ({
@@ -104,7 +115,7 @@ export async function onRequestGet(context) {
             const syncToken = toBase64Url(crypto.getRandomValues(new Uint8Array(12)));
             const backfillTask = (async () => {
               await upsertIndexedObjectsBatch(env.DB, rawObjects, syncToken);
-              await deleteOrphanIndexedObjects(env.DB, syncToken);
+              await deleteOrphanIndexedObjects(env.DB, syncToken, safeBeforeIso);
               await markObjectIndexState(env.DB, { complete: true, syncedAt: Math.floor(Date.now() / 1000) });
             })().catch(err => {
               logStructured('warn', 'files.d1_backfill_failed', {

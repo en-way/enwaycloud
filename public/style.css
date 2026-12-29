@@ -1157,6 +1157,17 @@ th.sorted-desc .sort-icon {
   text-overflow: ellipsis;
 }
 
+.file-note-chip {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 行内 Hover 快捷操作（桌面）& 更多按钮（手机） */
 .row-actions-wrap {
   display: inline-flex;
@@ -1408,6 +1419,17 @@ th.sorted-desc .sort-icon {
   font-size: 11.5px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.grid-item-note {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-secondary);
   max-width: 100%;
   white-space: nowrap;
   overflow: hidden;
@@ -3309,13 +3331,15 @@ body.has-selection .fab-add {
     margin: -6px auto 14px;
   }
 
-  .modal-overlay:not(#login-modal):not(#preview-modal):not(#share-modal) .modal-actions {
+  .modal-overlay:not(#login-modal):not(#preview-modal):not(#share-modal):not(#share-manager-modal):not(#settings-modal) .modal-actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
     gap: 10px;
   }
 
-  #share-modal .modal-actions {
+  #share-modal .modal-actions,
+  #share-manager-modal .modal-actions,
+  #settings-modal .modal-actions {
     display: grid;
     grid-template-columns: 1fr;
     gap: 10px;
@@ -4100,7 +4124,7 @@ body.has-selection .fab-add {
     padding: 0;
   }
 
-  .share-manager-box {
+  #share-manager-modal .share-manager-box {
     width: 100%;
     max-width: none;
     max-height: 88dvh;
@@ -4513,7 +4537,7 @@ body.has-selection .fab-add {
     padding: 0;
   }
 
-  .settings-modal-box {
+  #settings-modal .settings-modal-box {
     width: 100%;
     max-width: none;
     max-height: 90dvh;

@@ -17,8 +17,8 @@ import {
   formatSize,
   getFileCategory,
   escapeHtml,
-} from './config.js?v=20261229_04';
-import { state, dom, saveVirtualTreeToStorage } from './state.js?v=20261229_04';
+} from './config.js?v=20261229_05';
+import { state, dom, saveVirtualTreeToStorage } from './state.js?v=20261229_05';
 
 const STORAGE_CATEGORIES = [
   { key: 'image',   label: '图片',   color: '#34C759' },
@@ -614,17 +614,45 @@ export function optimisticAddFile(key, size, mimeType, etag = null) {
     state.allObjects.push(newFile);
     bumpVirtualTreeVersion();
     saveVirtualTreeToStorage();
-  }
-
-  if (filePrefix === state.currentPrefix) {
+    const vData = extractVirtualDir(state.currentPrefix);
+    if (vData) {
+      state.folders = vData.folders;
+      state.files = vData.files;
+    }
+  } else if (filePrefix === state.currentPrefix) {
     state.files = state.files.filter(f => f.key !== key);
     state.files.push(newFile);
+  } else if (filePrefix.startsWith(state.currentPrefix)) {
+    const rest = filePrefix.slice(state.currentPrefix.length);
+    const slashIdx = rest.indexOf('/');
+    if (slashIdx > 0) {
+      const directFolder = state.currentPrefix + rest.slice(0, slashIdx + 1);
+      if (!state.folders.includes(directFolder)) {
+        state.folders.push(directFolder);
+        state.folders.sort();
+      }
+    }
   }
 
   const cached = dirCache.get(filePrefix);
   if (cached) {
     cached.files = cached.files.filter(f => f.key !== key);
     cached.files.push(newFile);
+  }
+  // 同步刷新已缓存祖先目录的直接子文件夹列表（如拖拽上传子文件夹时）
+  if (filePrefix) {
+    for (const [pfx, entry] of dirCache.entries()) {
+      if (pfx === filePrefix || !filePrefix.startsWith(pfx)) continue;
+      const rest = filePrefix.slice(pfx.length);
+      const slashIdx = rest.indexOf('/');
+      if (slashIdx > 0) {
+        const childFolder = pfx + rest.slice(0, slashIdx + 1);
+        if (Array.isArray(entry.folders) && !entry.folders.includes(childFolder)) {
+          entry.folders.push(childFolder);
+          entry.folders.sort();
+        }
+      }
+    }
   }
   saveDirCacheToStorage();
 

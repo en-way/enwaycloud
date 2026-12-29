@@ -5,27 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261229_04" />
-  <link rel="modulepreload" href="/js/config.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/state.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/api.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/cache.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/ui.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/preview.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/upload.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/actions/settings.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/actions.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_04" />
-  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_04" />
+  <link rel="stylesheet" href="/style.css?v=20261229_05" />
+  <link rel="modulepreload" href="/js/config.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/state.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/api.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/cache.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/ui.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/preview.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/upload.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/actions/settings.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/actions.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_05" />
+  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_05" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📁</text></svg>" />
 </head>
 <body>
@@ -988,14 +988,14 @@
       </div>
 
       <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="设置分类">
-        <button type="button" class="settings-tab-btn active" role="tab" data-settings-tab="devices" aria-selected="true" aria-controls="settings-panel-devices">登录设备</button>
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="audit" aria-selected="false" aria-controls="settings-panel-audit">操作日志</button>
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="storage" aria-selected="false" aria-controls="settings-panel-storage">存储与索引</button>
-        <button type="button" class="settings-tab-btn" role="tab" data-settings-tab="security" aria-selected="false" aria-controls="settings-panel-security">安全与默认</button>
+        <button type="button" id="tab-settings-devices" class="settings-tab-btn active" role="tab" tabindex="0" data-settings-tab="devices" aria-selected="true" aria-controls="settings-panel-devices">登录设备</button>
+        <button type="button" id="tab-settings-audit" class="settings-tab-btn" role="tab" tabindex="-1" data-settings-tab="audit" aria-selected="false" aria-controls="settings-panel-audit">操作日志</button>
+        <button type="button" id="tab-settings-storage" class="settings-tab-btn" role="tab" tabindex="-1" data-settings-tab="storage" aria-selected="false" aria-controls="settings-panel-storage">存储与索引</button>
+        <button type="button" id="tab-settings-security" class="settings-tab-btn" role="tab" tabindex="-1" data-settings-tab="security" aria-selected="false" aria-controls="settings-panel-security">安全与默认</button>
       </div>
 
       <!-- Tab 1: 登录设备 -->
-      <section id="settings-panel-devices" class="settings-panel" role="tabpanel">
+      <section id="settings-panel-devices" class="settings-panel" role="tabpanel" aria-labelledby="tab-settings-devices">
         <div class="share-manager-toolbar">
           <span id="sessions-summary" class="share-stat-note">正在读取活跃设备...</span>
           <div class="share-manager-toolbar-actions">
@@ -1010,7 +1010,7 @@
       </section>
 
       <!-- Tab 2: 操作日志 -->
-      <section id="settings-panel-audit" class="settings-panel" role="tabpanel" hidden>
+      <section id="settings-panel-audit" class="settings-panel" role="tabpanel" aria-labelledby="tab-settings-audit" hidden>
         <div class="share-manager-toolbar">
           <span class="share-stat-note">自动保留最近 30 天内最多 500 条记录（IP 已哈希脱敏）</span>
           <div class="share-manager-toolbar-actions">
@@ -1024,7 +1024,7 @@
       </section>
 
       <!-- Tab 3: 存储与索引 -->
-      <section id="settings-panel-storage" class="settings-panel" role="tabpanel" hidden>
+      <section id="settings-panel-storage" class="settings-panel" role="tabpanel" aria-labelledby="tab-settings-storage" hidden>
         <div class="settings-index-grid">
           <div class="settings-stat-card">
             <span class="settings-stat-label">索引状态</span>
@@ -1057,7 +1057,7 @@
       </section>
 
       <!-- Tab 4: 安全与默认 -->
-      <section id="settings-panel-security" class="settings-panel" role="tabpanel" hidden>
+      <section id="settings-panel-security" class="settings-panel" role="tabpanel" aria-labelledby="tab-settings-security" hidden>
         <div class="settings-card-section">
           <div class="settings-section-header">
             <h3 class="settings-section-title">默认分享配置（仅存当前浏览器）</h3>
@@ -1135,6 +1135,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261229_04"></script>
+  <script type="module" src="/app.js?v=20261229_05"></script>
 </body>
 </html>

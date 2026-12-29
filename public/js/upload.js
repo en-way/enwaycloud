@@ -16,10 +16,10 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_04';
-import { state, dom, $, isModalVisible } from './state.js?v=20261229_04';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_04';
-import { optimisticAddFile } from './cache.js?v=20261229_04';
+} from './config.js?v=20261229_05';
+import { state, dom, $, isModalVisible } from './state.js?v=20261229_05';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_05';
+import { optimisticAddFile } from './cache.js?v=20261229_05';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_CHUNK_RETRIES = 2;
@@ -338,7 +338,7 @@ async function traverseDropEntry(entry, prefix, results, limitState) {
   }
 }
 
-async function collectDroppedEntries(rootEntries, fallbackFiles) {
+export async function collectDroppedEntries(rootEntries, fallbackFiles) {
   if (rootEntries.length > 0) {
     const results = [];
     const limitState = { truncated: false };
@@ -349,7 +349,10 @@ async function collectDroppedEntries(rootEntries, fallbackFiles) {
     if (limitState.truncated) {
       showToast(`单次拖拽最多支持 ${MAX_DROP_FILES} 个文件，超出部分已自动忽略`, 'warning', 4500);
     }
-    if (results.length > 0) return results;
+    if (results.length === 0) {
+      showToast('拖入的文件夹为空', 'info');
+    }
+    return results;
   }
   return fallbackFiles.map(file => ({
     file,
@@ -482,15 +485,16 @@ window.addEventListener?.('auth:pause', () => {
   pauseActiveUploadsForAuth('服务暂不可用，恢复后可重试');
 });
 
-window.addEventListener?.('auth:logout', () => {
+window.addEventListener?.('auth:logout', e => {
+  const skipServerAbort = Boolean(e?.detail?.skipServerAbort);
   uploadAuthEpoch++;
   queuePausedForAuth = false;
   closeUploadMenu();
-  // 尽力清理已记录或活跃的 R2 Multipart 碎片，防止登出后孤儿分片残留
+  // 尽力清理已记录或活跃的 R2 Multipart 碎片，防止登出后孤儿分片残留（会话已失效时跳过网络 abort）
   const resumeMap = loadMultipartResumeMap();
   const seenAbortKeys = new Set();
   const tryAbort = (targetKey, uploadId) => {
-    if (!targetKey || !uploadId) return;
+    if (skipServerAbort || !targetKey || !uploadId) return;
     const dedup = `${targetKey}\0${uploadId}`;
     if (seenAbortKeys.has(dedup)) return;
     seenAbortKeys.add(dedup);

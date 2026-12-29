@@ -14,27 +14,28 @@ import {
   escapeHtml,
   renderSvgIcon,
   renderFileBadge,
-} from './config.js?v=20261229_04';
-import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20261229_04';
-import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20261229_04';
-import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20261229_04';
-import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20261229_04';
-import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20261229_04';
+} from './config.js?v=20261229_05';
+import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20261229_05';
+import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20261229_05';
+import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20261229_05';
+import { removeFileMetaEntries } from './actions/workspace.js?v=20261229_05';
+import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20261229_05';
+import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20261229_05';
 import {
   previewSession,
   runPreviewCleanup,
   cancelHeicPrefetch,
   isPreviewSessionActive,
   renderPreviewFallback,
-} from './preview/session.js?v=20261229_04';
-import { renderPdfPreview } from './preview/pdf.js?v=20261229_04';
-import { renderImageGallery } from './preview/image.js?v=20261229_04';
+} from './preview/session.js?v=20261229_05';
+import { renderPdfPreview } from './preview/pdf.js?v=20261229_05';
+import { renderImageGallery } from './preview/image.js?v=20261229_05';
 import {
   renderDocxPreview,
   renderExcelPreview,
   renderZipPreview,
   renderTextPreview,
-} from './preview/docs.js?v=20261229_04';
+} from './preview/docs.js?v=20261229_05';
 
 export { loadScript, loadHeicToModule, readZipEntryWithLimit, sanitizeDocxContainer };
 
@@ -199,6 +200,7 @@ dom.btnPreviewDel?.addEventListener('click', async () => {
     if (res.ok) {
       showToast('文件已彻底删除', 'success');
       closePreview();
+      removeFileMetaEntries([key]);
       optimisticRemoveItems([key]);
     } else {
       const data = await res.json().catch(() => ({}));

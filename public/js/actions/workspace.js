@@ -7,14 +7,15 @@ import {
   API,
   getFileName,
   escapeHtml,
-} from '../config.js?v=20261229_04';
+} from '../config.js?v=20261229_05';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20261229_04';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_04';
+  isModalVisible,
+} from '../state.js?v=20261229_05';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_05';
 
 let workspaceHandlers = {
   onBeforeOpen: () => {},
@@ -29,29 +30,33 @@ export function registerWorkspaceHandlers(handlers) {
 }
 
 const AUDIT_ACTION_LABELS = {
-  'auth.login_ok':     '登录成功',
-  'auth.login_fail':   '登录失败',
-  'auth.logout':       '退出登录',
+  'auth.login_ok':       '登录成功',
+  'auth.login_fail':     '登录失败',
+  'auth.bearer_fail':    'Bearer 失败',
+  'auth.logout':         '退出登录',
   'auth.session_kicked': '下线设备',
-  'auth.revoke_others': '下线他端',
-  'auth.revoke_all':   '下线全端',
-  'file.upload':       '上传文件',
-  'folder.mkdir':      '新建目录',
-  'file.delete':       '删除项目',
-  'file.batch_delete': '批量删除',
-  'file.move':         '移动/改名',
-  'share.created':     '创建分享',
-  'share.revoked':     '撤销分享',
-  'share.cleanup':     '清理分享',
-  'index.synced':      '同步索引',
-  'audit.cleared':     '清空日志',
+  'auth.revoke_others':  '下线他端',
+  'auth.revoke_all':     '下线全端',
+  'file.upload':         '上传文件',
+  'folder.mkdir':        '新建目录',
+  'file.delete':         '删除项目',
+  'file.batch_delete':   '批量删除',
+  'file.move':           '移动/改名',
+  'share.created':       '创建分享',
+  'share.revoked':       '撤销分享',
+  'share.cleanup':       '清理分享',
+  'index.synced':        '同步索引',
+  'audit.cleared':       '清空日志',
 };
 
 let metaRequestSeq = 0;
 let auditRequestSeq = 0;
+let noteRequestSeq = 0;
 let activeNoteKey = null;
 let isSyncingIndex = false;
 let isRevokingAll = false;
+let pendingSyncState = null;
+const starRequestSeqMap = new Map();
 
 function formatLocalTime(isoStr) {
   if (!isoStr) return '—';
@@ -126,6 +131,8 @@ export async function toggleFileStar(key) {
   const prev = getFileMeta(key);
   const nextStarred = !Boolean(prev?.starred);
   const reqEpoch = state.authEpoch;
+  const starSeq = (starRequestSeqMap.get(key) || 0) + 1;
+  starRequestSeqMap.set(key, starSeq);
 
   // 乐观更新
   if (!state.fileMeta) state.fileMeta = new Map();
@@ -143,7 +150,7 @@ export async function toggleFileStar(key) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key, starred: nextStarred }),
     });
-    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    if (starRequestSeqMap.get(key) !== starSeq || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     if (data.starred || data.note) {
@@ -155,7 +162,7 @@ export async function toggleFileStar(key) {
     workspaceHandlers.onMetaChanged?.();
     showToast(nextStarred ? '已加入收藏' : '已取消收藏', 'success', 1800);
   } catch (err) {
-    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    if (starRequestSeqMap.get(key) !== starSeq || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     if (prev) state.fileMeta.set(key, prev);
     else state.fileMeta.delete(key);
     syncStarredBadge();
@@ -201,7 +208,9 @@ export function removeFileMetaEntries(keys) {
 // ─── 文件备注 Modal ────────────────────────────────────────────────────────────
 export function openNoteModal(key) {
   if (!key || key.endsWith('/')) return;
+  noteRequestSeq++;
   activeNoteKey = key;
+  if (dom.btnNoteSubmit) dom.btnNoteSubmit.disabled = false;
   if (dom.noteFileName) {
     dom.noteFileName.textContent = getFileName(key);
     dom.noteFileName.title = key;
@@ -218,7 +227,9 @@ export function openNoteModal(key) {
 }
 
 export function closeNoteModal() {
+  noteRequestSeq++;
   activeNoteKey = null;
+  if (dom.btnNoteSubmit) dom.btnNoteSubmit.disabled = false;
   closeOverlayModal(dom.noteModal);
 }
 
@@ -234,6 +245,7 @@ async function submitNoteForm(e) {
     }
     return;
   }
+  const seq = ++noteRequestSeq;
   const reqEpoch = state.authEpoch;
   if (dom.btnNoteSubmit) dom.btnNoteSubmit.disabled = true;
   try {
@@ -242,7 +254,7 @@ async function submitNoteForm(e) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key, note }),
     });
-    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    if (seq !== noteRequestSeq || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     if (!state.fileMeta) state.fileMeta = new Map();
@@ -260,20 +272,26 @@ async function submitNoteForm(e) {
     closeNoteModal();
     showToast(note ? '备注已保存' : '备注已清除', 'success', 1800);
   } catch (err) {
-    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    if (seq !== noteRequestSeq || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     if (dom.noteError) {
       dom.noteError.textContent = err?.message || '保存备注失败';
       dom.noteError.hidden = false;
     }
   } finally {
-    if (dom.btnNoteSubmit) dom.btnNoteSubmit.disabled = false;
+    if (seq === noteRequestSeq && dom.btnNoteSubmit) {
+      dom.btnNoteSubmit.disabled = false;
+    }
   }
 }
 
-// ─── 操作审计日志 Modal ────────────────────────────────────────────────────────
+// ─── 操作审计日志（内嵌于设置中心） ─────────────────────────────────────────────
 export function buildAuditRowHtml(log) {
   const label = AUDIT_ACTION_LABELS[log.action] || log.action || '操作';
-  const isDanger = log.action === 'auth.login_fail' || log.action === 'file.delete' || log.action === 'file.batch_delete' || log.action === 'auth.revoke_all';
+  const isDanger = log.action === 'auth.login_fail'
+    || log.action === 'auth.bearer_fail'
+    || log.action === 'file.delete'
+    || log.action === 'file.batch_delete'
+    || log.action === 'auth.revoke_all';
   return `
     <div class="audit-row ${isDanger ? 'is-danger' : ''}">
       <span class="audit-action-pill">${escapeHtml(label)}</span>
@@ -290,6 +308,11 @@ export function buildAuditRowHtml(log) {
     </div>`;
 }
 
+export function cancelAuditRequests() {
+  auditRequestSeq++;
+  if (dom.auditStatus) dom.auditStatus.hidden = true;
+}
+
 export async function loadAuditLogs() {
   const seq = ++auditRequestSeq;
   const epoch = state.authEpoch;
@@ -300,7 +323,7 @@ export async function loadAuditLogs() {
   if (dom.auditError) dom.auditError.hidden = true;
   try {
     const res = await apiFetch(`${API.meta}?action=audit&limit=100`);
-    if (seq !== auditRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
+    if (seq !== auditRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return false;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     const logs = Array.isArray(data.logs) ? data.logs : [];
@@ -310,28 +333,19 @@ export async function loadAuditLogs() {
         : logs.map(buildAuditRowHtml).join('');
     }
     if (dom.btnAuditClear) dom.btnAuditClear.disabled = logs.length === 0;
+    return true;
   } catch (err) {
-    if (seq !== auditRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
+    if (seq !== auditRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return false;
     if (dom.auditError) {
       dom.auditError.textContent = err?.message || '读取操作日志失败';
       dom.auditError.hidden = false;
     }
+    return false;
   } finally {
     if (seq === auditRequestSeq && dom.auditStatus) {
       dom.auditStatus.hidden = true;
     }
   }
-}
-
-export function openAuditModal() {
-  workspaceHandlers.onBeforeOpen?.();
-  openOverlayModal(dom.auditModal);
-  loadAuditLogs();
-}
-
-export function closeAuditModal() {
-  auditRequestSeq++;
-  closeOverlayModal(dom.auditModal);
 }
 
 export async function handleClearAuditLogs() {
@@ -350,24 +364,27 @@ export async function handleClearAuditLogs() {
       throw new Error(data.error || `HTTP ${res.status}`);
     }
     showToast('已清空操作日志', 'success');
-    loadAuditLogs();
+    if (isModalVisible(dom.settingsModal)) {
+      loadAuditLogs();
+    }
   } catch (err) {
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast(err?.message || '清空操作日志失败', 'error');
   }
 }
 
-// ─── 分页同步 R2 → D1 索引 ─────────────────────────────────────────────────────
+// ─── 分页同步 R2 → D1 索引（支持超 20 轮断点续传） ────────────────────────────
 export async function triggerSyncR2Index() {
   if (isSyncingIndex) return;
   isSyncingIndex = true;
   if (dom.btnSyncR2Index) dom.btnSyncR2Index.disabled = true;
   const reqEpoch = state.authEpoch;
-  showToast('正在从 R2 同步文件索引至 D1...', 'info', 2500);
+  const resuming = Boolean(pendingSyncState?.cursor && pendingSyncState?.syncToken);
+  showToast(resuming ? '继续同步剩余 R2 文件索引至 D1...' : '正在从 R2 同步文件索引至 D1...', 'info', 2500);
   try {
-    let cursor = null;
-    let syncToken = null;
-    let totalScanned = 0;
+    let cursor = resuming ? pendingSyncState.cursor : null;
+    let syncToken = resuming ? pendingSyncState.syncToken : null;
+    let totalScanned = resuming ? Number(pendingSyncState.totalScanned || 0) : 0;
     let done = false;
     let rounds = 0;
     let lastData = {};
@@ -380,21 +397,27 @@ export async function triggerSyncR2Index() {
       });
       if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) {
+        if (res.status === 400) pendingSyncState = null;
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
       totalScanned += Number(data.scannedCount || 0);
       syncToken = data.syncToken || syncToken;
       cursor = data.cursor || null;
       done = Boolean(data.done);
       lastData = data;
+      pendingSyncState = (!done && cursor && syncToken)
+        ? { cursor, syncToken, totalScanned }
+        : null;
     }
     showToast(
       done
         ? `R2 索引同步完成：共 ${lastData.objectCount ?? totalScanned} 项（清理 ${lastData.removedCount ?? 0} 条孤儿）`
-        : `已同步前 ${totalScanned} 项，请再次点击继续同步剩余对象`,
+        : `已累计同步 ${totalScanned} 项，请再次点击继续同步剩余对象`,
       done ? 'success' : 'warning',
       3500
     );
-    workspaceHandlers.onIndexSynced?.();
+    workspaceHandlers.onIndexSynced?.({ done });
   } catch (err) {
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
     showToast(`同步失败：${err?.message || '请稍后重试'}`, 'error');
@@ -449,6 +472,11 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
   window.addEventListener('auth:logout', () => {
     metaRequestSeq++;
     auditRequestSeq++;
+    noteRequestSeq++;
+    starRequestSeqMap.clear();
+    pendingSyncState = null;
+    isSyncingIndex = false;
+    isRevokingAll = false;
     state.fileMeta = new Map();
     syncStarredBadge();
     if (dom.auditList) dom.auditList.innerHTML = '';

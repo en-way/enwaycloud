@@ -15,10 +15,10 @@ import {
   renderSvgIcon,
   renderFileBadge,
   hasFullVirtualTree,
-} from './config.js?v=20261229_04';
-import { state, dom, syncBodyScrollLock } from './state.js?v=20261229_04';
-import { buildMediaUrl } from './api.js?v=20261229_04';
-import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261229_04';
+} from './config.js?v=20261229_05';
+import { state, dom, syncBodyScrollLock } from './state.js?v=20261229_05';
+import { buildMediaUrl } from './api.js?v=20261229_05';
+import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261229_05';
 
 export function formatFolderMeta(stats) {
   if (!stats) {
@@ -162,7 +162,7 @@ export function setLoading(loading) {
 export function renderTypeNav() {
   if (!dom.typeNav) return;
   const degraded = !state.loading && !state.isVirtualTree;
-  if (degraded && state.typeFilter !== 'all') {
+  if (degraded && state.typeFilter !== 'all' && state.typeFilter !== 'starred') {
     state.typeFilter = 'all';
     state.selectedKeys.clear();
     updateSelectionUI();
@@ -259,7 +259,7 @@ document.addEventListener('click', e => {
 
 export function setTypeFilter(type) {
   if (!TYPE_FILTER_LABELS[type]) type = 'all';
-  if (type !== 'all' && !state.isVirtualTree) {
+  if (type !== 'all' && type !== 'starred' && !state.isVirtualTree) {
     return;
   }
   state.typeFilter = type;
@@ -805,6 +805,14 @@ export function renderFileList() {
   const totalCount = sortedFolders.length + sortedFiles.length;
   const query = (state.searchQuery || '').trim();
 
+  if (state.selectedKeys.size > 0) {
+    const visibleKeys = new Set(sortedFolders);
+    for (const f of sortedFiles) visibleKeys.add(f.key);
+    for (const k of Array.from(state.selectedKeys)) {
+      if (!visibleKeys.has(k)) state.selectedKeys.delete(k);
+    }
+  }
+
   renderTypeNav();
   dom.btnFilterStarred?.classList?.toggle('active', state.typeFilter === 'starred');
   renderSidebarTree();
@@ -944,7 +952,6 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
     const subParts = [];
     if (isFiltered && parentDir) subParts.push(escapeHtml(parentDir));
     subParts.push(formattedSize, formattedDate);
-    if (noteText) subParts.push(`备注：${escapeHtml(noteText)}`);
     const subLine = subParts.join(' · ');
 
     const tr = document.createElement('tr');
@@ -965,6 +972,7 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
           ${renderFileBadge(type, 'md')}
           <div class="file-name-info">
             <span class="file-name-text" title="${escapeHtml(file.key)}">${escapeHtml(name)}${isStarred ? ' <span class="file-star-dot" title="已收藏">★</span>' : ''}</span>
+            ${noteText ? `<span class="file-note-chip" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}
             <span class="file-meta-sub">${subLine}</span>
           </div>
         </div>
@@ -999,6 +1007,7 @@ function buildGridActionsHtml(isFolder, isStarred = false) {
       <div class="grid-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
         ${isFolder ? '' : `<button type="button" class="row-action-btn ${isStarred ? 'is-starred' : ''}" data-item-action="star" title="${isStarred ? '取消收藏' : '收藏星标'}" aria-label="${isStarred ? '取消收藏' : '收藏星标'}">${isStarred ? ROW_ACTION_ICONS.starFilled : ROW_ACTION_ICONS.star}</button>`}
+        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="note" title="编辑备注" aria-label="编辑备注">${ROW_ACTION_ICONS.note}</button>`}
         ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
@@ -1055,6 +1064,7 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
     const isSelected = state.selectedKeys.has(file.key);
     const fMeta = state.fileMeta instanceof Map ? state.fileMeta.get(file.key) : null;
     const isStarred = Boolean(fMeta?.starred);
+    const noteText = fMeta?.note || '';
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
     const showThumb = isThumbnailSupported(file.key, file.size);
@@ -1098,7 +1108,8 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
         ${mediaHtml}
       </div>
       <span class="grid-item-name" title="${escapeHtml(file.key)}">${escapeHtml(name)}${isStarred ? ' <span class="file-star-dot" title="已收藏">★</span>' : ''}</span>
-      <span class="grid-item-sub">${subText}</span>`;
+      <span class="grid-item-sub">${subText}</span>
+      ${noteText ? `<span class="grid-item-note" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}`;
 
     frag.appendChild(item);
   });
