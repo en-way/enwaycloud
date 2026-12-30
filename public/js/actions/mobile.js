@@ -3,10 +3,16 @@
  * 手机端 FAB 快捷菜单与单项 Bottom Sheet 控制
  */
 
-import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261229_05';
-import { state, dom, syncBodyScrollLock } from '../state.js?v=20261229_05';
-import { getFolderStats } from '../cache.js?v=20261229_05';
-import { formatFolderMeta } from '../ui.js?v=20261229_05';
+import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20261230_01';
+import {
+  state,
+  dom,
+  syncBodyScrollLock,
+  activateFocusTrap,
+  deactivateFocusTrap,
+} from '../state.js?v=20261230_01';
+import { getFolderStats } from '../cache.js?v=20261230_01';
+import { formatFolderMeta } from '../ui.js?v=20261230_01';
 
 let mobileHandlers = {
   onOpenMkdir: () => {},
@@ -145,6 +151,7 @@ export function openRowSheet(entry) {
 
   dom.rowSheetBackdrop.hidden = false;
   dom.rowSheet.hidden = false;
+  activateFocusTrap(dom.rowSheet);
   rowSheetRafId = requestAnimationFrame(() => {
     rowSheetRafId = 0;
     dom.rowSheetBackdrop.classList.add('is-open');
@@ -164,9 +171,13 @@ export function closeRowSheet() {
     clearTimeout(rowSheetCloseTimer);
     rowSheetCloseTimer = 0;
   }
+  const wasVisible = !dom.rowSheet.hidden;
   dom.rowSheetBackdrop.classList.remove('is-open');
   dom.rowSheet.classList.remove('is-open');
   state.activeSheetItem = null;
+  if (wasVisible) {
+    deactivateFocusTrap(dom.rowSheet);
+  }
   syncBodyScrollLock();
   rowSheetCloseTimer = setTimeout(() => {
     rowSheetCloseTimer = 0;

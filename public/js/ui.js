@@ -15,10 +15,16 @@ import {
   renderSvgIcon,
   renderFileBadge,
   hasFullVirtualTree,
-} from './config.js?v=20261229_05';
-import { state, dom, syncBodyScrollLock } from './state.js?v=20261229_05';
-import { buildMediaUrl } from './api.js?v=20261229_05';
-import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261229_05';
+} from './config.js?v=20261230_01';
+import {
+  state,
+  dom,
+  syncBodyScrollLock,
+  activateFocusTrap,
+  deactivateFocusTrap,
+} from './state.js?v=20261230_01';
+import { buildMediaUrl } from './api.js?v=20261230_01';
+import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20261230_01';
 
 export function formatFolderMeta(stats) {
   if (!stats) {
@@ -83,6 +89,7 @@ let itemHandlers = {
   onOpenPreview: () => {},
   onItemAction: () => {},
   onOpenRowSheet: () => {},
+  onRetryLoad: () => {},
 };
 
 /** key -> { isFolder, key, file } */
@@ -113,6 +120,9 @@ export function openDrawer() {
     dom.sidebar.classList.add('drawer-open');
     dom.drawerBackdrop.classList.add('is-open');
     syncBodyScrollLock();
+    if (typeof window !== 'undefined' && window.innerWidth < 900) {
+      activateFocusTrap(dom.sidebar);
+    }
   });
   dom.btnMenu?.setAttribute('aria-expanded', 'true');
   syncBodyScrollLock();
@@ -128,9 +138,13 @@ export function closeDrawer() {
     clearTimeout(drawerCloseTimer);
     drawerCloseTimer = 0;
   }
+  const wasOpen = dom.sidebar.classList.contains('drawer-open');
   dom.sidebar.classList.remove('drawer-open');
   dom.drawerBackdrop.classList.remove('is-open');
   dom.btnMenu?.setAttribute('aria-expanded', 'false');
+  if (wasOpen) {
+    deactivateFocusTrap(dom.sidebar);
+  }
   syncBodyScrollLock();
   drawerCloseTimer = setTimeout(() => {
     drawerCloseTimer = 0;
@@ -424,7 +438,7 @@ export function renderSidebarTree() {
       const indent = 10 + Math.min(depth, 10) * 14;
 
       return `
-        <div class="tree-node ${hasChildren && expanded ? 'is-expanded' : ''}" data-tree-node="${escapeHtml(folderPrefix)}" role="treeitem" aria-expanded="${hasChildren ? String(expanded) : 'false'}">
+        <div class="tree-node ${hasChildren && expanded ? 'is-expanded' : ''}" data-tree-node="${escapeHtml(folderPrefix)}" role="treeitem"${hasChildren ? ` aria-expanded="${String(expanded)}"` : ''}>
           <div class="tree-row ${isActive ? 'active' : ''}" style="padding-left:${indent}px">
             ${hasChildren
               ? `<button type="button" class="tree-toggle ${expanded ? 'is-expanded' : ''}" data-tree-toggle="${escapeHtml(folderPrefix)}" aria-label="展开或收起目录">
@@ -449,7 +463,7 @@ export function renderSidebarTree() {
   const rootActive = state.typeFilter === 'all' && state.currentPrefix === '';
 
   dom.sidebarTree.innerHTML = `
-    <div class="tree-node ${hasRootChildren && rootExpanded ? 'is-expanded' : ''}" data-tree-node="" role="treeitem" aria-expanded="${hasRootChildren ? String(rootExpanded) : 'false'}">
+    <div class="tree-node ${hasRootChildren && rootExpanded ? 'is-expanded' : ''}" data-tree-node="" role="treeitem"${hasRootChildren ? ` aria-expanded="${String(rootExpanded)}"` : ''}>
       <div class="tree-row ${rootActive ? 'active' : ''}" style="padding-left:10px">
         ${hasRootChildren
           ? `<button type="button" class="tree-toggle ${rootExpanded ? 'is-expanded' : ''}" data-tree-toggle="" aria-label="展开或收起根目录">
@@ -784,6 +798,17 @@ function syncEmptyHintCopy(hintEl, isFiltered) {
   if (!hintEl) return;
   const titleEl = hintEl.querySelector('.empty-title');
   const subEl = hintEl.querySelector('.empty-sub');
+  const retryBtn = hintEl.querySelector('[data-empty-retry]');
+  const loadErr = !state.loading && state.loadError ? String(state.loadError) : '';
+  if (loadErr) {
+    hintEl.classList?.add('is-error');
+    if (titleEl) titleEl.textContent = '加载文件列表失败';
+    if (subEl) subEl.textContent = loadErr;
+    if (retryBtn) retryBtn.hidden = false;
+    return;
+  }
+  hintEl.classList?.remove('is-error');
+  if (retryBtn) retryBtn.hidden = true;
   const query = (state.searchQuery || '').trim();
   if (query) {
     if (titleEl) titleEl.textContent = `未找到匹配「${query}」的文件`;
@@ -797,6 +822,10 @@ function syncEmptyHintCopy(hintEl, isFiltered) {
     if (subEl) subEl.textContent = '拖拽文件到此处，或点击上传按钮添加文件';
   }
 }
+
+document.querySelectorAll?.('[data-empty-retry]')?.forEach(btn => {
+  btn.addEventListener('click', () => itemHandlers.onRetryLoad());
+});
 
 let lastStaggerKey = '';
 
@@ -874,17 +903,19 @@ export function renderFileList() {
 }
 
 function buildRowActionsHtml(isFolder, isStarred = false) {
+  const previewLabel = isFolder ? '打开文件夹' : '预览';
+  const downloadLabel = isFolder ? '打包下载文件夹 (.zip)' : '下载';
   return `
     <div class="row-actions-wrap">
       <div class="row-hover-actions">
-        <button type="button" class="row-action-btn" data-item-action="preview" title="${isFolder ? '打开文件夹' : '预览'}">${ROW_ACTION_ICONS.preview}</button>
-        <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
+        <button type="button" class="row-action-btn" data-item-action="preview" title="${previewLabel}" aria-label="${previewLabel}">${ROW_ACTION_ICONS.preview}</button>
+        <button type="button" class="row-action-btn" data-item-action="download" title="${downloadLabel}" aria-label="${downloadLabel}">${ROW_ACTION_ICONS.download}</button>
         ${isFolder ? '' : `<button type="button" class="row-action-btn ${isStarred ? 'is-starred' : ''}" data-item-action="star" title="${isStarred ? '取消收藏' : '收藏星标'}" aria-label="${isStarred ? '取消收藏' : '收藏星标'}">${isStarred ? ROW_ACTION_ICONS.starFilled : ROW_ACTION_ICONS.star}</button>`}
         ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="note" title="编辑备注" aria-label="编辑备注">${ROW_ACTION_ICONS.note}</button>`}
         ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
-        <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
-        <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
-        <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>
+        <button type="button" class="row-action-btn" data-item-action="rename" title="重命名" aria-label="重命名">${ROW_ACTION_ICONS.rename}</button>
+        <button type="button" class="row-action-btn" data-item-action="move" title="移动" aria-label="移动">${ROW_ACTION_ICONS.move}</button>
+        <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除" aria-label="删除">${ROW_ACTION_ICONS.delete}</button>
       </div>
       <button type="button" class="btn-row-more" data-item-action="sheet" aria-label="更多操作" title="更多操作">
         ${ROW_ACTION_ICONS.more}
@@ -909,6 +940,7 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
 
     const tr = document.createElement('tr');
     tr.dataset.key = folderPrefix;
+    tr.tabIndex = 0;
     if (isSelected) tr.classList.add('row-selected');
     if (shouldAnimate && animIndex < 15) {
       tr.classList.add('stagger-in');
@@ -924,7 +956,9 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
         <div class="file-name-cell">
           ${renderFileBadge('folder', 'md')}
           <div class="file-name-info">
-            <span class="file-name-text folder" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+            <div class="file-name-row">
+              <span class="file-name-text folder" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+            </div>
             <span class="file-meta-sub">${escapeHtml(folderMeta.listSubText)}</span>
           </div>
         </div>
@@ -956,6 +990,7 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
 
     const tr = document.createElement('tr');
     tr.dataset.key = file.key;
+    tr.tabIndex = 0;
     if (isSelected) tr.classList.add('row-selected');
     if (shouldAnimate && animIndex < 15) {
       tr.classList.add('stagger-in');
@@ -971,7 +1006,10 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
         <div class="file-name-cell">
           ${renderFileBadge(type, 'md')}
           <div class="file-name-info">
-            <span class="file-name-text" title="${escapeHtml(file.key)}">${escapeHtml(name)}${isStarred ? ' <span class="file-star-dot" title="已收藏">★</span>' : ''}</span>
+            <div class="file-name-row">
+              <span class="file-name-text" title="${escapeHtml(file.key)}">${escapeHtml(name)}</span>
+              ${isStarred ? '<span class="file-star-dot" title="已收藏" aria-label="已收藏">★</span>' : ''}
+            </div>
             ${noteText ? `<span class="file-note-chip" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}
             <span class="file-meta-sub">${subLine}</span>
           </div>
@@ -1002,16 +1040,14 @@ function renderListView(folders, files, isFiltered, shouldAnimate = false) {
 }
 
 function buildGridActionsHtml(isFolder, isStarred = false) {
+  const downloadLabel = isFolder ? '打包下载文件夹 (.zip)' : '下载';
   return `
     <div class="grid-card-actions">
       <div class="grid-hover-actions">
-        <button type="button" class="row-action-btn" data-item-action="download" title="${isFolder ? '打包下载文件夹 (.zip)' : '下载'}">${ROW_ACTION_ICONS.download}</button>
+        <button type="button" class="row-action-btn" data-item-action="download" title="${downloadLabel}" aria-label="${downloadLabel}">${ROW_ACTION_ICONS.download}</button>
         ${isFolder ? '' : `<button type="button" class="row-action-btn ${isStarred ? 'is-starred' : ''}" data-item-action="star" title="${isStarred ? '取消收藏' : '收藏星标'}" aria-label="${isStarred ? '取消收藏' : '收藏星标'}">${isStarred ? ROW_ACTION_ICONS.starFilled : ROW_ACTION_ICONS.star}</button>`}
-        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="note" title="编辑备注" aria-label="编辑备注">${ROW_ACTION_ICONS.note}</button>`}
         ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
-        <button type="button" class="row-action-btn" data-item-action="rename" title="重命名">${ROW_ACTION_ICONS.rename}</button>
-        <button type="button" class="row-action-btn" data-item-action="move" title="移动">${ROW_ACTION_ICONS.move}</button>
-        <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除">${ROW_ACTION_ICONS.delete}</button>
+        <button type="button" class="row-action-btn" data-item-action="sheet" title="更多操作" aria-label="更多操作">${ROW_ACTION_ICONS.more}</button>
       </div>
       <button type="button" class="grid-more-btn" data-item-action="sheet" aria-label="更多操作" title="更多操作">
         ${ROW_ACTION_ICONS.more}
@@ -1037,6 +1073,7 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
     const item = document.createElement('div');
     item.className = 'grid-item';
     item.dataset.key = folderPrefix;
+    item.tabIndex = 0;
     if (isSelected) item.classList.add('card-selected');
     if (shouldAnimate && animIndex < 15) {
       item.classList.add('stagger-in');
@@ -1052,7 +1089,9 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
           ${renderFileBadge('folder', 'lg')}
         </div>
       </div>
-      <span class="grid-item-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+      <div class="grid-item-name-row">
+        <span class="grid-item-name" title="${escapeHtml(name)}">${escapeHtml(name)}</span>
+      </div>
       <span class="grid-item-sub">${escapeHtml(folderMeta.gridSubText)}</span>`;
 
     frag.appendChild(item);
@@ -1094,6 +1133,7 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
     const item = document.createElement('div');
     item.className = 'grid-item';
     item.dataset.key = file.key;
+    item.tabIndex = 0;
     if (isSelected) item.classList.add('card-selected');
     if (shouldAnimate && animIndex < 15) {
       item.classList.add('stagger-in');
@@ -1107,7 +1147,10 @@ function renderGridView(folders, files, isFiltered, shouldAnimate = false) {
       <div class="grid-media-box">
         ${mediaHtml}
       </div>
-      <span class="grid-item-name" title="${escapeHtml(file.key)}">${escapeHtml(name)}${isStarred ? ' <span class="file-star-dot" title="已收藏">★</span>' : ''}</span>
+      <div class="grid-item-name-row">
+        <span class="grid-item-name" title="${escapeHtml(file.key)}">${escapeHtml(name)}</span>
+        ${isStarred ? '<span class="file-star-dot" title="已收藏" aria-label="已收藏">★</span>' : ''}
+      </div>
       <span class="grid-item-sub">${subText}</span>
       ${noteText ? `<span class="grid-item-note" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}`;
 
@@ -1172,8 +1215,26 @@ function handleContainerClick(e, rowSelector) {
   }
 }
 
+function handleContainerKeydown(e, rowSelector) {
+  if (e.key !== 'Enter') return;
+  if (e.target.closest('button, input, a, select, textarea')) return;
+  const containerEl = e.target.closest(rowSelector);
+  if (!containerEl) return;
+  const key = containerEl.dataset.key;
+  const entry = renderedItemMap.get(key);
+  if (!entry) return;
+  e.preventDefault();
+  if (entry.isFolder) {
+    itemHandlers.onOpenFolder(entry.key);
+  } else {
+    itemHandlers.onOpenPreview(entry.file);
+  }
+}
+
 dom.fileTbody?.addEventListener('click', e => handleContainerClick(e, 'tr[data-key]'));
 dom.fileGrid?.addEventListener('click', e => handleContainerClick(e, '.grid-item[data-key]'));
+dom.fileTbody?.addEventListener('keydown', e => handleContainerKeydown(e, 'tr[data-key]'));
+dom.fileGrid?.addEventListener('keydown', e => handleContainerKeydown(e, '.grid-item[data-key]'));
 
 export function applyViewMode() {
   const isList = state.viewMode === 'list';
@@ -1181,6 +1242,8 @@ export function applyViewMode() {
   dom.fileGridView.hidden = isList || state.loading;
   dom.btnViewList.classList.toggle('active', isList);
   dom.btnViewGrid.classList.toggle('active', !isList);
+  dom.btnViewList?.setAttribute('aria-pressed', String(isList));
+  dom.btnViewGrid?.setAttribute('aria-pressed', String(!isList));
   document.body.classList.toggle('view-grid', !isList);
   syncSortMenuUI();
 }

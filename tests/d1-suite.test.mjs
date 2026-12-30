@@ -407,6 +407,12 @@ function makeFullMemoryD1() {
             }
             return { success: true, meta: { changes: 1 } };
           }
+          if (norm.startsWith("INSERT INTO app_meta (key, value, updated_at) VALUES ('session_version', '2', ?)") && norm.includes('RETURNING value')) {
+            const cur = parseInt(appMeta.get('session_version') || '1', 10);
+            const next = String((Number.isInteger(cur) ? cur : 1) + 1);
+            appMeta.set('session_version', next);
+            return { success: true, results: [{ value: next }], meta: { changes: 1 } };
+          }
           if (norm.startsWith("INSERT INTO app_meta (key, value, updated_at) VALUES ('session_version'")) {
             appMeta.set('session_version', String(bound[0]));
             return { success: true, meta: { changes: 1 } };
@@ -1613,6 +1619,126 @@ describe('PR #14 final hardening regressions', () => {
     );
   });
 });
+
+describe('PR #15 backend security & atomicity regressions', () => {
+  it('allows 12 concurrent valid Bearer requests without 429 self-DoS, throttles bad credentials on 8th attempt, and fails closed 503 without DB', async () => {
+    const db = makeFullMemoryD1();
+    const envWithDb = { ...TEST_ENV, DB: db, ENABLE_BEARER_AUTH: 'true' };
+
+    // 1. Missing DB binding must fail closed with 503
+    const noDbRes = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        headers: { Authorization: `Bearer ${TEST_ENV.DRIVE_PASSWORD}`, 'CF-Connecting-IP': '198.51.100.10' },
+      }),
+      env: { ...TEST_ENV, ENABLE_BEARER_AUTH: 'true' },
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(noDbRes.status, 503);
+
+    // 2. 12 concurrent valid Bearer requests must all succeed (200)
+    const okResponses = await Promise.all(
+      Array.from({ length: 12 }, () =>
+        middlewareOnRequest({
+          request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+            headers: { Authorization: `Bearer ${TEST_ENV.DRIVE_PASSWORD}`, 'CF-Connecting-IP': '198.51.100.11' },
+          }),
+          env: envWithDb,
+          next: async () => new Response('ok', { status: 200 }),
+        })
+      )
+    );
+    assert.equal(okResponses.every(r => r.status === 200), true);
+
+    // 3. Invalid Bearer credentials throttle at 8th attempt (429 + Retry-After)
+    for (let i = 1; i <= 7; i++) {
+      const badRes = await middlewareOnRequest({
+        request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+          headers: { Authorization: 'Bearer wrong-secret', 'CF-Connecting-IP': '198.51.100.12' },
+        }),
+        env: envWithDb,
+        next: async () => new Response('ok', { status: 200 }),
+      });
+      assert.equal(badRes.status, 401);
+    }
+    const eighthBad = await middlewareOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        headers: { Authorization: 'Bearer wrong-secret', 'CF-Connecting-IP': '198.51.100.12' },
+      }),
+      env: envWithDb,
+      next: async () => new Response('ok', { status: 200 }),
+    });
+    assert.equal(eighthBad.status, 429);
+    assert.ok(Number(eighthBad.headers.get('Retry-After')) >= 1);
+  });
+
+  it('executes bumpSessionVersionAtomic in a single db.batch() transaction and fails closed 503 on login D1 version read error', async () => {
+    const { bumpSessionVersionAtomic } = await import('../functions/api/_d1.js');
+    const db = makeFullMemoryD1();
+    db.revokedSessions.set('rev-1', { jti: 'rev-1', expires_at: 9999999999, revoked_at: 1 });
+    db.activeSessions.set('act-1', {
+      jti: 'act-1',
+      session_version: 1,
+      device_label: 'macOS',
+      browser: 'Chrome',
+      ip_masked: '1.2.*.*',
+      location: 'JP',
+      created_at: 1,
+      last_seen_at: 1,
+      expires_at: 9999999999,
+      revoked_at: null,
+    });
+
+    let batchCalls = 0;
+    let lastBatchLen = 0;
+    const origBatch = db.batch.bind(db);
+    db.batch = async stmts => {
+      batchCalls++;
+      lastBatchLen = stmts.length;
+      return origBatch(stmts);
+    };
+
+    const bumpRes = await bumpSessionVersionAtomic(db);
+    assert.equal(bumpRes.sessionVersion, 2);
+    assert.equal(batchCalls, 1);
+    assert.equal(lastBatchLen, 3);
+    assert.equal(db.revokedSessions.size, 0);
+    assert.equal(db.activeSessions.size, 0);
+
+    // Login fails closed 503 if reading session_version throws
+    const failVerDb = makeFullMemoryD1();
+    const origPrepare = failVerDb.prepare.bind(failVerDb);
+    failVerDb.prepare = sql => {
+      if (sql.includes("SELECT value FROM app_meta WHERE key = 'session_version'")) {
+        return {
+          bind() { return this; },
+          async first() { throw new Error('D1 read error'); },
+        };
+      }
+      return origPrepare(sql);
+    };
+    const loginRes = await authPost({
+      request: new Request('https://enwaycloud.0000075.xyz/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.51.100.20' },
+        body: JSON.stringify({ password: TEST_ENV.DRIVE_PASSWORD }),
+      }),
+      env: { ...TEST_ENV, DB: failVerDb },
+    });
+    assert.equal(loginRes.status, 503);
+  });
+
+  it('includes frame-ancestors none on /api/file download responses', async () => {
+    const db = makeFullMemoryD1();
+    const bucket = makeMemoryBucket({ 'notes/report.txt': { bytes: encoder.encode('hello'), etag: 'e1' } });
+    const res = await fileOnRequest({
+      request: new Request('https://enwaycloud.0000075.xyz/api/file?key=notes/report.txt&download=1'),
+      env: { ...TEST_ENV, DB: db, R2_BUCKET: bucket },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox; frame-ancestors 'none'");
+  });
+});
+
 
 
 

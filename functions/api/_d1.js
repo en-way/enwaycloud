@@ -289,20 +289,21 @@ export async function bumpSessionVersionAtomic(db, currentJti = '') {
     : null;
   const revokedCount = Number(countRow?.cnt ?? 0);
 
-  const row = await db.prepare(
-    `INSERT INTO app_meta (key, value, updated_at) VALUES ('session_version', '2', ?)
-     ON CONFLICT(key) DO UPDATE SET
-       value = CAST(CAST(app_meta.value AS INTEGER) + 1 AS TEXT),
-       updated_at = excluded.updated_at
-     RETURNING value`
-  ).bind(t).first();
-  const nextVer = parseInt(row?.value || '2', 10);
-  const safeNext = Number.isInteger(nextVer) && nextVer >= 2 ? nextVer : 2;
-
-  await db.batch([
+  const batchRes = await db.batch([
     db.prepare('DELETE FROM revoked_sessions'),
     db.prepare('DELETE FROM active_sessions'),
+    db.prepare(
+      `INSERT INTO app_meta (key, value, updated_at) VALUES ('session_version', '2', ?)
+       ON CONFLICT(key) DO UPDATE SET
+         value = CAST(CAST(app_meta.value AS INTEGER) + 1 AS TEXT),
+         updated_at = excluded.updated_at
+       RETURNING value`
+    ).bind(t),
   ]);
+  const verResult = batchRes?.[2];
+  const rawVal = verResult?.results?.[0]?.value ?? verResult?.value ?? '2';
+  const nextVer = parseInt(rawVal, 10);
+  const safeNext = Number.isInteger(nextVer) && nextVer >= 2 ? nextVer : 2;
   return { sessionVersion: safeNext, revokedCount, currentCreatedAt };
 }
 

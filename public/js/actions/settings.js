@@ -7,22 +7,22 @@ import {
   API,
   formatSize,
   escapeHtml,
-} from '../config.js?v=20261229_05';
+} from '../config.js?v=20261230_01';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
   isModalVisible,
-} from '../state.js?v=20261229_05';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_05';
+} from '../state.js?v=20261230_01';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261230_01';
 import {
   loadAuditLogs,
   cancelAuditRequests,
   handleClearAuditLogs,
   triggerSyncR2Index,
   triggerRevokeAllSessions,
-} from './workspace.js?v=20261229_05';
+} from './workspace.js?v=20261230_01';
 
 export const SHARE_DEFAULTS_STORAGE_KEY = 'enwaycloud_share_defaults_v1';
 const ALLOWED_SHARE_TTLS = new Set([3600, 86400, 604800, 2592000]);
@@ -236,6 +236,7 @@ export async function handleRevokeOtherSessions() {
 
   isRevokingOthers = true;
   syncRevokeOthersButtons();
+  state.sessionRotatingUntil = Date.now() + 4000;
   try {
     const res = await apiFetch(`${API.meta}?action=revokeOthers`, { method: 'POST' });
     if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;

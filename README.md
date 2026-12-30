@@ -6,12 +6,12 @@
 
 - 📂 **目录浏览与虚拟树** — 面包屑导航、侧边栏目录树、零额外 Class A 消耗的文件夹递归统计（≤ 1,000 对象全盘模式）
 - 📤 **文件夹上传、剪贴板粘贴与分片直传** — 工具栏「上传」下拉菜单与移动端 FAB 均支持选择文件夹（`webkitdirectory`）并完整保留相对路径；支持**递归拖拽整个目录**（自动循环读取 Chrome `readEntries` 每批 100 项）与 **`Ctrl+V` / `Cmd+V` 剪贴板粘贴即传**（无名截图自动按时间戳命名）；多文件并发队列（`MAX_CONCURRENT_FILES = 3`），文件 ≥ `20 MB` 自动启用 R2 Multipart 上传（`10 MB` 分块），支持中途取消与自动 `abortMultipart`
-- 🔗 **D1 分享链接管理（严格模式 + 次数上限 + 提取码）** — 签发带随机 `jti` 的 `v: 2` HMAC-SHA256 限时下载直链并写入 D1 `share_links`；支持最大下载次数（`1` 阅后即焚 / `5` / `10` / 不限，同步原子防并发超发）与可选提取码（4–6 位盐值 HMAC 哈希 + 无脚本 `POST` 验证页 + 全局限流）；删除/覆盖/移动原文件时自动联动撤销旧分享并记录原因
+- 🔗 **D1 分享链接管理（严格模式 + 隐私令牌 + 次数上限 + 提取码）** — 签发带随机 `jti` 与 SHA-256 目标哈希的 `v: 3` HMAC-SHA256 隐私限时下载直链（URL 不含明文目录路径，100% 向后兼容旧版 `v: 2` 链接）并写入 D1 `share_links`；支持最大下载次数（`1` 阅后即焚 / `5` / `10` / 不限，同步原子防并发超发）与可选提取码（4–6 位盐值 HMAC 哈希 + 无脚本 `POST` 验证页 + 全局限流）；删除/覆盖/移动原文件时自动联动撤销旧分享并记录原因
 - 🗄️ **D1 文件索引、收藏与操作日志** — `objects` 元数据索引突破 R2 1,000 对象上限（列表/搜索 0 Class A 消耗，首次空库自动回填，支持「同步 R2」处理控制台直传）；独立 `file_meta` 星标与备注（移动/重命名自动跟随）；`audit_logs` 自动保留最近 30 天 / 500 条关键操作记录
-- 👁️ **多格式在线预览** — 图片相册（缩放/拖拽/旋转 + `heic-to` 本地解码与预取）、视频/音频 Range 流式播放、文本/代码阅读器（≤ `2 MB`）、PDF 按需流式预览（≤ `3 MB` 直取缓存，> `3 MB` 按 `512 KB` Range 切片，带高 DPR 像素上限）、Word（`.docx` 离线 Shadow DOM 净化与 XML 防炸弹校验）、Excel（`.xlsx`/`.xls` 工作表切换与检索）、ZIP 目录浏览与流式限额单文件提取（非 `.zip` 归档直接提示下载）
+- 👁️ **多格式在线预览** — 图片相册（缩放/拖拽/旋转 + `heic-to` 本地解码与预取）、视频/音频 Range 流式播放、文本/代码阅读器（≤ `2 MB`）、PDF 按需流式预览（≤ `3 MB` 直取缓存，> `3 MB` 按 `512 KB` Range 切片，带高 DPR 像素上限）、Word（`.docx` 离线 Shadow DOM 净化、真实 `DOMParser` XML 校验、内联 CSS/转义清洗与全条目 ZIP 防炸弹）、Excel（`.xlsx`/`.xls` ZIP 防炸弹预检 + 工作表切换与检索）、ZIP 目录浏览与流式限额单文件提取（非 `.zip` 归档直接提示下载）
 - 📦 **批量操作与文件夹打包** — 勾选多选支持移动、重命名（防覆盖与交叉互换校验）、递归原子删除（单次最多 1,000 项，支持非空文件夹）、以及浏览器端 `JSZip` STORE 模式打包下载（> `100 MB` 或 > `200` 文件弹窗确认，硬上限 `300 MB`）
-- 🔐 **纵深安全防护** — Fail-Closed 默认拒绝（未设密码且未显式开启公开访问返回 `503`）、`HttpOnly + SameSite=Strict + Secure` 的 `v: 2` HMAC-SHA256 会话 Cookie（含 `jti` 与 `session_version`）、D1 **全网强一致登录限流**、真正服务端登出与**一键下线全部设备**、SHA-256 常量时间比对、同源 CSRF 校验、严格路径校验、危险 MIME 强制 `attachment` + `sandbox` CSP、API 统一附加 HSTS / `nosniff` / `X-Frame-Options: DENY` / `X-Request-Id`
-- 📱 **响应式体验** — 桌面端列表/网格双视图与悬停快捷栏，移动端抽屉导航、FAB 与 Bottom Sheet 操作面板
+- 🔐 **纵深安全防护** — Fail-Closed 默认拒绝（未设密码且未显式开启公开访问返回 `503`）、`HttpOnly + SameSite=Strict + Secure` 的 `v: 2` HMAC-SHA256 会话 Cookie（含 `jti` 与 `session_version`）、D1 **全网强一致登录与 Bearer 限流**、单事务原子化一键下线、SHA-256 常量时间比对、同源 CSRF 校验、严格路径校验、危险 MIME 强制 `attachment` + `sandbox; frame-ancestors 'none'` CSP、全站 `COOP: same-origin` / `frame-src 'none'` / HSTS / `nosniff` / `X-Frame-Options: DENY` / `X-Request-Id`
+- 📱 **响应式体验与无障碍** — 桌面端列表/网格双视图与悬停快捷栏，移动端抽屉导航、FAB 与 Bottom Sheet 操作面板；WCAG 2.1 AA 对比度、全站弹窗焦点陷阱与焦点恢复、键盘全链路导航与失败内联重试
 
 ---
 
