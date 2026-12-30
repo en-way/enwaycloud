@@ -251,7 +251,18 @@ export async function onRequestPost(context) {
     try { await cache.delete(rlCacheKey); } catch (_) {}
   }
 
-  const sessionVersion = env.DB ? await getCurrentSessionVersion(env.DB).catch(() => 1) : 1;
+  let sessionVersion = 1;
+  if (env.DB) {
+    try {
+      sessionVersion = await getCurrentSessionVersion(env.DB);
+    } catch (err) {
+      logStructured('warn', 'auth.session_version_read_failed', {
+        requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return jsonResponse({ error: 'Service Unavailable', message: '会话服务暂时不可用，请稍后重试' }, 503);
+    }
+  }
   const { token, jti, ver, exp } = await signSessionTokenWithDetails(env, DEFAULT_SESSION_TTL, sessionVersion);
   if (env.DB) {
     await runD1SideEffect(requestId, 'auth.upsert_active_session', () =>

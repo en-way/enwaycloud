@@ -405,9 +405,26 @@ export function isExactEtagMatch(expectedEtag, currentEtag) {
 }
 
 export const SHARE_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+export const SHARE_HASH_RE = /^[A-Za-z0-9_-]{22}$/;
 
 /**
- * 签发带过期时间、随机 jti 与 ETag 绑定的单文件 v2 分享令牌（与登录会话域隔离）
+ * 计算 (object_key, normalizedEtag) 的 128-bit SHA-256 绑定摘要（用于 v3 隐私分享令牌，URL 不暴露明文目录路径）
+ * @param {string} key
+ * @param {string} etag
+ * @returns {Promise<string>}
+ */
+export async function computeShareKeyHash(key, etag) {
+  const normalizedEtag = normalizeShareEtag(etag);
+  if (!key || !normalizedEtag) return '';
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`share-bind-v3:${key}\0${normalizedEtag}`)
+  );
+  return toBase64Url(new Uint8Array(digest).slice(0, 16));
+}
+
+/**
+ * 签发带过期时间、随机 jti 与 (key, ETag) 哈希绑定的单文件 v3 隐私分享令牌（与登录会话域隔离，URL 不含明文路径）
  * @param {{ key: string, etag: string, jti?: string }} target
  * @param {object} env
  * @param {number} ttlSeconds
@@ -433,12 +450,17 @@ export async function signShareToken({ key, etag, jti }, env, ttlSeconds = SHARE
     err.status = 400;
     throw err;
   }
+  const keyHash = await computeShareKeyHash(key, normalizedEtag);
+  if (!keyHash) {
+    const err = new Error('无效的分享对象路径');
+    err.status = 400;
+    throw err;
+  }
   const payload = JSON.stringify({
-    v: 2,
+    v: 3,
     p: 'share',
     j: id,
-    k: key,
-    e: normalizedEtag,
+    h: keyHash,
     exp,
   });
   const payloadB64 = toBase64Url(encoder.encode(payload));
@@ -455,10 +477,10 @@ export async function signShareToken({ key, etag, jti }, env, ttlSeconds = SHARE
 }
 
 /**
- * 严格校验单文件 v2 分享令牌（拒绝旧版无状态 v1；验签、规范 Base64URL、jti、过期与路径安全校验）
+ * 严格校验单文件分享令牌（支持 v3 隐私令牌与向后兼容 v2 令牌；拒绝旧版无状态 v1）
  * @param {string} token
  * @param {object} env
- * @returns {Promise<{ ok: true, payload: { id: string, key: string, etag: string, exp: number } } | { ok: false, reason: 'invalid' | 'expired' | 'config' }>}
+ * @returns {Promise<{ ok: true, payload: { version: 2|3, id: string, key?: string, etag?: string, keyHash?: string, exp: number } } | { ok: false, reason: 'invalid' | 'expired' | 'config' }>}
  */
 export async function verifyShareToken(token, env) {
   if (!token || typeof token !== 'string' || token.length > SHARE_MAX_TOKEN_LENGTH) {
@@ -504,39 +526,63 @@ export async function verifyShareToken(token, env) {
     const payload = JSON.parse(decoder.decode(payloadBytes));
     if (
       !payload
-      || payload.v !== 2
       || payload.p !== 'share'
       || typeof payload.j !== 'string'
       || !SHARE_ID_RE.test(payload.j)
-      || typeof payload.k !== 'string'
-      || typeof payload.e !== 'string'
-      || !payload.e
-      || payload.e === '*'
-      || payload.e.includes(',')
       || typeof payload.exp !== 'number'
       || !Number.isFinite(payload.exp)
     ) {
       return { ok: false, reason: 'invalid' };
     }
 
-    const keyCheck = validateAndNormalizeKey(payload.k, { allowDir: false });
-    if (!keyCheck.ok || keyCheck.key !== payload.k) {
-      return { ok: false, reason: 'invalid' };
+    if (payload.v === 3) {
+      if (typeof payload.h !== 'string' || !SHARE_HASH_RE.test(payload.h)) {
+        return { ok: false, reason: 'invalid' };
+      }
+      if (payload.exp <= Math.floor(Date.now() / 1000)) {
+        return { ok: false, reason: 'expired' };
+      }
+      return {
+        ok: true,
+        payload: {
+          version: 3,
+          id: payload.j,
+          keyHash: payload.h,
+          exp: payload.exp,
+        },
+      };
     }
 
-    if (payload.exp <= Math.floor(Date.now() / 1000)) {
-      return { ok: false, reason: 'expired' };
+    if (payload.v === 2) {
+      if (
+        typeof payload.k !== 'string'
+        || typeof payload.e !== 'string'
+        || !payload.e
+        || payload.e === '*'
+        || payload.e.includes(',')
+      ) {
+        return { ok: false, reason: 'invalid' };
+      }
+      const keyCheck = validateAndNormalizeKey(payload.k, { allowDir: false });
+      if (!keyCheck.ok || keyCheck.key !== payload.k) {
+        return { ok: false, reason: 'invalid' };
+      }
+      if (payload.exp <= Math.floor(Date.now() / 1000)) {
+        return { ok: false, reason: 'expired' };
+      }
+      return {
+        ok: true,
+        payload: {
+          version: 2,
+          id: payload.j,
+          key: keyCheck.key,
+          etag: payload.e,
+          exp: payload.exp,
+        },
+      };
     }
 
-    return {
-      ok: true,
-      payload: {
-        id: payload.j,
-        key: keyCheck.key,
-        etag: payload.e,
-        exp: payload.exp,
-      },
-    };
+    return { ok: false, reason: 'invalid' };
   } catch (_) {
     return { ok: false, reason: 'invalid' };
   }

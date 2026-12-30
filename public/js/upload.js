@@ -16,10 +16,10 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_05';
-import { state, dom, $, isModalVisible } from './state.js?v=20261229_05';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20261229_05';
-import { optimisticAddFile } from './cache.js?v=20261229_05';
+} from './config.js?v=20261230_01';
+import { state, dom, $, isModalVisible } from './state.js?v=20261230_01';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20261230_01';
+import { optimisticAddFile } from './cache.js?v=20261230_01';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_CHUNK_RETRIES = 2;
@@ -277,6 +277,10 @@ document.addEventListener?.('click', e => {
     closeUploadMenu();
   }
 });
+
+window.addEventListener?.('scroll', () => {
+  if (isUploadMenuOpen()) closeUploadMenu();
+}, { passive: true, capture: true });
 
 dom.fileInput?.addEventListener('change', e => {
   const files = Array.from(e.target.files || []);

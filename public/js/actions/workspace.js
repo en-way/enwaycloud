@@ -7,15 +7,15 @@ import {
   API,
   getFileName,
   escapeHtml,
-} from '../config.js?v=20261229_05';
+} from '../config.js?v=20261230_01';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
   isModalVisible,
-} from '../state.js?v=20261229_05';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261229_05';
+} from '../state.js?v=20261230_01';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20261230_01';
 
 let workspaceHandlers = {
   onBeforeOpen: () => {},
@@ -173,9 +173,9 @@ export async function toggleFileStar(key) {
 
 export function moveFileMetaEntries(mappings) {
   if (!state.fileMeta || !Array.isArray(mappings)) return;
-  for (const { from, to } of mappings) {
+  for (const { from, to, exactOnly } of mappings) {
     if (!from || !to || from === to) continue;
-    if (from.endsWith('/')) {
+    if (from.endsWith('/') && !exactOnly) {
       for (const [k, v] of Array.from(state.fileMeta.entries())) {
         if (k.startsWith(from)) {
           state.fileMeta.delete(k);

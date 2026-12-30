@@ -3,7 +3,7 @@
  * 全局应用状态、DOM 引用缓存与全盘虚拟树持久化读写
  */
 
-import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261229_05';
+import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261230_01';
 
 // 清理历史版本遗留在 localStorage 中的明文密码（安全迁移）
 try {
@@ -51,6 +51,8 @@ export const state = {
   uploadQueue:         [],
   previewItem:         null,
   loading:             false,
+  loadError:           null,
+  sessionRotatingUntil: 0,
   allObjects:          initialTree ? initialTree.allObjects : null,
   isVirtualTree:       initialTree ? Boolean(initialTree.isVirtualTree) : false,
   totalUsedBytes:      loadInitialUsedBytes(),
@@ -313,8 +315,142 @@ export const dom = {
   toastContainer:     $('toast-container'),
 };
 
-// ─── 统一弹窗显隐动效与无漂移背景滚动锁管理 ───────────────────────────────────
+// ─── 统一弹窗显隐动效、无漂移背景滚动锁与焦点陷阱管理 ──────────────────────────────
 const modalCloseTimers = new WeakMap();
+const modalFocusStack = [];
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function isVisibleFocusable(el, container) {
+  if (!el || el.hidden || el.disabled) return false;
+  if (typeof el.closest === 'function') {
+    const hiddenAncestor = el.closest('[hidden]');
+    if (hiddenAncestor && (hiddenAncestor === container || container.contains(hiddenAncestor))) {
+      return false;
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(el =>
+    isVisibleFocusable(el, container)
+  );
+}
+
+function focusElementSafely(el) {
+  if (!el || typeof el.focus !== 'function') return;
+  try {
+    el.focus({ preventScroll: true });
+  } catch (_) {
+    try { el.focus(); } catch (_) {}
+  }
+}
+
+export function activateFocusTrap(containerEl) {
+  if (!containerEl || typeof document === 'undefined') return;
+  let existingIdx = modalFocusStack.findIndex(item => item.el === containerEl);
+  let entry;
+  if (existingIdx >= 0) {
+    entry = modalFocusStack.splice(existingIdx, 1)[0];
+    if (entry.autoFocusTimer) {
+      clearTimeout(entry.autoFocusTimer);
+      entry.autoFocusTimer = null;
+    }
+  } else {
+    const active = document.activeElement;
+    entry = {
+      el: containerEl,
+      prevFocus: (active && active !== document.body && active !== document.documentElement) ? active : null,
+      autoFocusTimer: null,
+    };
+  }
+  modalFocusStack.push(entry);
+
+  entry.autoFocusTimer = setTimeout(() => {
+    entry.autoFocusTimer = null;
+    const top = modalFocusStack[modalFocusStack.length - 1];
+    if (!top || top.el !== containerEl) return;
+    if (containerEl.hidden || containerEl.classList?.contains('is-closing')) return;
+    const cur = document.activeElement;
+    if (cur && containerEl.contains(cur)) return;
+    const focusables = getFocusableElements(containerEl);
+    if (focusables.length > 0) {
+      focusElementSafely(focusables[0]);
+    } else {
+      const dialogTarget = containerEl.querySelector?.('.modal-box, .preview-container') || containerEl;
+      if (dialogTarget && !dialogTarget.hasAttribute?.('tabindex')) {
+        dialogTarget.setAttribute?.('tabindex', '-1');
+      }
+      focusElementSafely(dialogTarget);
+    }
+  }, 50);
+}
+
+export function deactivateFocusTrap(containerEl) {
+  if (!containerEl || typeof document === 'undefined') return;
+  const idx = modalFocusStack.findIndex(item => item.el === containerEl);
+  if (idx < 0) return;
+  const wasTop = idx === modalFocusStack.length - 1;
+  const [entry] = modalFocusStack.splice(idx, 1);
+  if (entry.autoFocusTimer) {
+    clearTimeout(entry.autoFocusTimer);
+    entry.autoFocusTimer = null;
+  }
+  if (!wasTop) return;
+  if (modalFocusStack.length > 0) {
+    const nextTop = modalFocusStack[modalFocusStack.length - 1];
+    if (nextTop?.el && !nextTop.el.hidden) {
+      const focusables = getFocusableElements(nextTop.el);
+      if (focusables.length > 0) focusElementSafely(focusables[0]);
+    }
+    return;
+  }
+  const prev = entry.prevFocus;
+  if (prev && prev.isConnected && !prev.disabled && !prev.closest?.('[hidden]')) {
+    focusElementSafely(prev);
+  }
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Tab' || modalFocusStack.length === 0) return;
+    const top = modalFocusStack[modalFocusStack.length - 1];
+    const container = top?.el;
+    if (!container || container.hidden || container.classList?.contains('is-closing')) return;
+    const focusables = getFocusableElements(container);
+    if (focusables.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (!active || !container.contains(active)) {
+      e.preventDefault();
+      focusElementSafely(e.shiftKey ? last : first);
+      return;
+    }
+    if (e.shiftKey && active === first) {
+      e.preventDefault();
+      focusElementSafely(last);
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      focusElementSafely(first);
+    }
+  }, true);
+}
 
 export function isModalVisible(modalEl) {
   return Boolean(modalEl && !modalEl.hidden && !modalEl.classList?.contains('is-closing'));
@@ -348,6 +484,7 @@ export function openOverlayModal(modalEl) {
   modalEl.classList?.remove('is-closing');
   modalEl.hidden = false;
   syncBodyScrollLock();
+  activateFocusTrap(modalEl);
 }
 
 export function closeOverlayModal(modalEl, onClosed) {
@@ -357,6 +494,7 @@ export function closeOverlayModal(modalEl, onClosed) {
   }
   if (modalEl.hidden) {
     modalEl.classList?.remove('is-closing');
+    deactivateFocusTrap(modalEl);
     syncBodyScrollLock();
     if (typeof onClosed === 'function') onClosed();
     return;
@@ -366,6 +504,8 @@ export function closeOverlayModal(modalEl, onClosed) {
     clearTimeout(prevTimer);
     modalCloseTimers.delete(modalEl);
   }
+
+  deactivateFocusTrap(modalEl);
 
   const hasClassList = Boolean(modalEl.classList);
   const reduced = !hasClassList || (typeof window !== 'undefined'

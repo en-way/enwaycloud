@@ -3,12 +3,12 @@
  * 图片相册级预览（普通图片 + heic-to 解码 / 缩放旋转拖拽 / 左右切换 / 后台预解码）
  */
 
-import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js?v=20261229_05';
-import { dom } from '../state.js?v=20261229_05';
-import { apiFetch, buildMediaUrl, downloadFile } from '../api.js?v=20261229_05';
-import { getHeicCache, setHeicCache } from '../cache.js?v=20261229_05';
-import { getCurrentOrderedFiles } from '../ui.js?v=20261229_05';
-import { loadHeicToModule } from '../vendor-loader.js?v=20261229_05';
+import { getFileName, getExt, getFileType, renderSvgIcon } from '../config.js?v=20261230_01';
+import { dom } from '../state.js?v=20261230_01';
+import { apiFetch, buildMediaUrl, downloadFile } from '../api.js?v=20261230_01';
+import { getHeicCache, setHeicCache } from '../cache.js?v=20261230_01';
+import { getCurrentOrderedFiles } from '../ui.js?v=20261230_01';
+import { loadHeicToModule } from '../vendor-loader.js?v=20261230_01';
 import {
   previewSession,
   setPreviewCleanup,
@@ -16,7 +16,7 @@ import {
   isPreviewSessionActive,
   hasHigherModalOpen,
   renderPreviewFallback,
-} from './session.js?v=20261229_05';
+} from './session.js?v=20261230_01';
 
 function scheduleNextHeicPrefetch(gallery, currentIndex, sessionId, slideToken) {
   cancelHeicPrefetch();
@@ -100,7 +100,7 @@ export async function renderImageGallery(file, mediaUrl, sessionId, signal, onNa
         <button type="button" class="btn-icon" id="btn-img-rotate" title="旋转 90°" aria-label="旋转 90°">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
         </button>
-        <button type="button" class="btn-icon" id="btn-img-reset" title="复位" style="font-size:11px;width:auto;padding:0 6px">1:1</button>
+        <button type="button" class="btn-icon" id="btn-img-reset" title="复位" aria-label="复位原始大小" style="font-size:11px;width:auto;padding:0 6px">1:1</button>
         <div class="pdf-divider"></div>
         <span class="image-gallery-counter">${currentIndex + 1} / ${total}</span>
       </div>

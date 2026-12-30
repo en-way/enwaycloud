@@ -2,9 +2,17 @@
  * public/app.js — R2 云盘前端入口协调模块 (原生 ES Modules · HttpOnly Cookie 会话版)
  */
 
-import { API, DIR_CACHE_TTL } from './js/config.js?v=20261229_05';
-import { state, dom, inFlightRequests, saveVirtualTreeToStorage, isModalVisible } from './js/state.js?v=20261229_05';
-import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261229_05';
+import { API, DIR_CACHE_TTL } from './js/config.js?v=20261230_01';
+import {
+  state,
+  dom,
+  inFlightRequests,
+  saveVirtualTreeToStorage,
+  isModalVisible,
+  activateFocusTrap,
+  deactivateFocusTrap,
+} from './js/state.js?v=20261230_01';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261230_01';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -13,7 +21,7 @@ import {
   updateStorageUI,
   bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
-} from './js/cache.js?v=20261229_05';
+} from './js/cache.js?v=20261230_01';
 import {
   setLoading,
   renderBreadcrumb,
@@ -30,9 +38,9 @@ import {
   expandAncestors,
   setSearchQuery,
   clearSearchState,
-} from './js/ui.js?v=20261229_05';
-import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261229_05';
-import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20261229_05';
+} from './js/ui.js?v=20261230_01';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261230_01';
+import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20261230_01';
 import {
   closeMkdirModal,
   closeRenameModal,
@@ -55,7 +63,7 @@ import {
   isFabMenuOpen,
   abortActiveZipDownload,
   registerActionNavHandlers,
-} from './js/actions.js?v=20261229_05';
+} from './js/actions.js?v=20261230_01';
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });
@@ -95,6 +103,7 @@ registerUiItemHandlers({
   onOpenPreview: file => openPreview(file),
   onItemAction: (action, key, entry) => runSingleItemAction(action, key, entry),
   onOpenRowSheet: entry => openRowSheet(entry),
+  onRetryLoad: () => loadFiles(state.currentPrefix, true),
 });
 registerActionNavHandlers({
   onOpenFolder: prefix => loadFiles(prefix),
@@ -137,6 +146,7 @@ function hideLoader() {
 
 let loadSeq = 0;
 let isLoggingOut = false;
+let rotationProbePromise = null;
 
 const EYE_ICON_OPEN = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
 const EYE_ICON_CLOSED = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>`;
@@ -166,6 +176,8 @@ function resetClientSessionState() {
   state.selectedKeys.clear();
   state.typeFilter = 'all';
   state.loading = false;
+  state.loadError = null;
+  state.sessionRotatingUntil = 0;
   state.fileMeta = new Map();
   setLoading(false);
   clearSearchState();
@@ -180,10 +192,24 @@ function showLogin() {
   }
   dom.loginModal.hidden = false;
   dom.app.hidden = true;
+  activateFocusTrap(dom.loginModal);
   setTimeout(() => dom.passwordInput?.focus(), 150);
 }
 
-window.addEventListener('auth:unauthorized', () => {
+window.addEventListener('auth:unauthorized', async () => {
+  if (dom.app.hidden) return;
+  if (Date.now() < state.sessionRotatingUntil) {
+    try {
+      if (!rotationProbePromise) {
+        rotationProbePromise = fetch(API.auth, { credentials: 'same-origin' })
+          .then(r => r.status === 200)
+          .catch(() => false)
+          .finally(() => { rotationProbePromise = null; });
+      }
+      const stillValid = await rotationProbePromise;
+      if (stillValid) return;
+    } catch (_) {}
+  }
   if (!dom.app.hidden) {
     state.authEpoch++;
     loadSeq++;
@@ -197,6 +223,7 @@ window.addEventListener('auth:unauthorized', () => {
 });
 
 function showApp() {
+  deactivateFocusTrap(dom.loginModal);
   dom.loginModal.hidden = true;
   dom.app.hidden = false;
   applyViewMode();
@@ -317,6 +344,7 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
   const isActiveView = () => isSessionAlive() && seq === loadSeq && state.currentPrefix === prefix;
   const prevPrefix = state.currentPrefix;
   state.loading = true;
+  state.loadError = null;
   state.currentPrefix = prefix;
   if (prefix && (prefix !== prevPrefix || forceRefresh)) {
     expandAncestors(prefix);
@@ -389,6 +417,11 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
           showToast('当前目录项超过 1,000 个，降级模式仅显示前 1,000 项', 'warning', 4500);
         }
         renderFileList();
+      } else {
+        state.folders = [];
+        state.files = [];
+        state.loadError = '获取文件列表失败，请点击下方按钮重试';
+        renderFileList();
       }
     }
     return;
@@ -419,8 +452,15 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       if (!isSessionAlive()) return null;
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
+        const errMsg = data.error || `获取文件列表失败 (HTTP ${res.status})`;
         if (isActiveView()) {
-          showToast(data.error || '获取文件列表失败', 'error');
+          state.folders = [];
+          state.files = [];
+          state.loadError = errMsg;
+          state.loading = false;
+          setLoading(false);
+          renderFileList();
+          showToast(errMsg, 'error');
         }
         return null;
       }
@@ -447,8 +487,15 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
           if (!isSessionAlive()) return null;
           if (!dirRes.ok) {
             const errData = await dirRes.json().catch(() => ({}));
+            const errMsg = errData.error || `获取目录列表失败 (HTTP ${dirRes.status})`;
             if (isActiveView()) {
-              showToast(errData.error || '获取目录列表失败', 'error');
+              state.folders = [];
+              state.files = [];
+              state.loadError = errMsg;
+              state.loading = false;
+              setLoading(false);
+              renderFileList();
+              showToast(errMsg, 'error');
             }
             return null;
           }
@@ -492,6 +539,7 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
 
       // 仅当前仍停留在目标目录时才更新视图状态与 DOM（先置 loading=false 再渲染，确保空目录提示与降级态正确显示）
       if (isActiveView()) {
+        state.loadError = null;
         state.folders = nextFolders;
         state.files = nextFiles;
         state.loading = false;
@@ -504,7 +552,14 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       return { folders: nextFolders, files: nextFiles, isTruncatedDir };
     } catch (err) {
       if (isActiveView()) {
-        showToast('网络错误：' + err.message, 'error');
+        const errMsg = '网络错误：' + (err?.message || '请检查网络连接后重试');
+        state.folders = [];
+        state.files = [];
+        state.loadError = errMsg;
+        state.loading = false;
+        setLoading(false);
+        renderFileList();
+        showToast(errMsg, 'error');
       }
       return null;
     } finally {

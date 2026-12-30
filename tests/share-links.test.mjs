@@ -239,16 +239,22 @@ function makeCtxWithWaitUntil() {
   };
 }
 
-describe('share token v2 signing, strict verification & domain separation', () => {
-  it('round-trips valid v2 share token with jti and rejects tampering, expiration, and legacy v1 tokens', async () => {
-    const { token, exp, id } = await signShareToken({ key: 'docs/a.pdf', etag: '"etag-1"' }, TEST_ENV, 3600);
+describe('share token v3 privacy signing, v2 backward compatibility & domain separation', () => {
+  it('round-trips v3 privacy share token without plaintext path, supports legacy v2, and rejects tampering/v1/expiration', async () => {
+    const { computeShareKeyHash } = await import('../functions/api/_utils.js');
+    const { token, exp, id } = await signShareToken({ key: 'secret-folder/salary.pdf', etag: '"etag-1"' }, TEST_ENV, 3600);
     assert.ok(exp > Math.floor(Date.now() / 1000));
     assert.match(id, /^[A-Za-z0-9_-]{16,64}$/);
+    // v3 payload must NOT expose plaintext folder/file path in URL token
+    const decodedPayload = Buffer.from(token.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+    assert.equal(decodedPayload.includes('secret-folder'), false);
+    assert.equal(decodedPayload.includes('salary.pdf'), false);
+
     const ok = await verifyShareToken(token, TEST_ENV);
     assert.equal(ok.ok, true);
+    assert.equal(ok.payload.version, 3);
     assert.equal(ok.payload.id, id);
-    assert.equal(ok.payload.key, 'docs/a.pdf');
-    assert.equal(ok.payload.etag, 'etag-1');
+    assert.equal(ok.payload.keyHash, await computeShareKeyHash('secret-folder/salary.pdf', 'etag-1'));
 
     // Legacy v1 stateless token must be rejected immediately (strict mode)
     const legacyV1 = await mintLegacyV1Token('docs/a.pdf', 'etag-1', TEST_ENV, 3600);
@@ -522,7 +528,7 @@ describe('GET/HEAD /s/[token] strict D1 check & atomic download count', () => {
     assert.equal(dlRes.headers.get('X-Frame-Options'), 'DENY');
     assert.equal(dlRes.headers.get('Cache-Control'), 'private, no-store');
     assert.match(dlRes.headers.get('Content-Disposition') || '', /^attachment;/);
-    assert.equal(dlRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
+    assert.equal(dlRes.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox; frame-ancestors 'none'");
     assert.equal(await dlRes.text(), '0123456789ABCDEF');
     assert.equal(db.rows.get(id).download_count, 1);
     assert.ok(db.rows.get(id).last_downloaded_at > 0);
@@ -588,7 +594,7 @@ describe('GET/HEAD /s/[token] strict D1 check & atomic download count', () => {
       });
       assert.equal(res.status, 200);
       assert.match(res.headers.get('Content-Disposition') || '', /^attachment;/);
-      assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox");
+      assert.equal(res.headers.get('Content-Security-Policy'), "default-src 'none'; sandbox; frame-ancestors 'none'");
     }
   });
 
@@ -647,14 +653,80 @@ describe('GET/HEAD /s/[token] strict D1 check & atomic download count', () => {
 });
 
 describe('share audit regressions', () => {
-  it('enforces canonical Base64URL, supports 1024B quoted key, and rejects wildcard ETag matching', async () => {
+  it('enforces canonical Base64URL, compact v3 tokens for 1024B key, v2 backward compatibility, and rejects tampered D1 row', async () => {
+    const { computeShareKeyHash } = await import('../functions/api/_utils.js');
     const quotedKey = 'a"'.repeat(512);
     assert.equal(encoder.encode(quotedKey).byteLength, 1024);
     const { token } = await signShareToken({ key: quotedKey, etag: 'e-long' }, TEST_ENV, 3600);
-    assert.ok(token.length > 2048 && token.length <= 4096);
+    // v3 hashes (key, etag) so even 1024B keys produce a short privacy-preserving token
+    assert.ok(token.length > 80 && token.length < 256);
     const verified = await verifyShareToken(token, TEST_ENV);
     assert.equal(verified.ok, true);
-    assert.equal(verified.payload.key, quotedKey);
+    assert.equal(verified.payload.version, 3);
+    assert.equal(verified.payload.keyHash, await computeShareKeyHash(quotedKey, 'e-long'));
+
+    // Legacy v2 share token remains 100% backward compatible end-to-end
+    const legacyId = 'LegacyV2ShareId123456';
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const legacyPayload = Buffer.from(
+      JSON.stringify({ v: 2, p: 'share', j: legacyId, k: 'legacy/v2.txt', e: 'etag-v2', exp }),
+      'utf8'
+    ).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const rawShareKey = await crypto.subtle.digest(
+      'SHA-256',
+      encoder.encode(`enwaycloud-share-v1:${TEST_ENV.SESSION_SECRET}:${TEST_ENV.DRIVE_PASSWORD}`)
+    );
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      rawShareKey,
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    );
+    const sigBuf = await crypto.subtle.sign('HMAC', keyMaterial, encoder.encode(legacyPayload));
+    const legacySig = Buffer.from(sigBuf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    const legacyV2Token = `${legacyPayload}.${legacySig}`;
+
+    const legacyVerified = await verifyShareToken(legacyV2Token, TEST_ENV);
+    assert.equal(legacyVerified.ok, true);
+    assert.equal(legacyVerified.payload.version, 2);
+    assert.equal(legacyVerified.payload.key, 'legacy/v2.txt');
+
+    const bucket = makeMemoryBucket({
+      'legacy/v2.txt': { bytes: encoder.encode('legacy-ok'), etag: 'etag-v2' },
+      'v3/secret.txt': { bytes: encoder.encode('v3-ok'), etag: 'etag-v3' },
+    });
+    const db = makeMemoryD1();
+    db.rows.set(legacyId, {
+      id: legacyId,
+      token: legacyV2Token,
+      object_key: 'legacy/v2.txt',
+      etag: '"etag-v2"',
+      file_size: 9,
+      ttl_seconds: 3600,
+      created_at: Math.floor(Date.now() / 1000),
+      expires_at: exp,
+      revoked_at: null,
+      download_count: 0,
+      last_downloaded_at: null,
+    });
+    const legacyDlRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${legacyV2Token}`),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+      params: { token: legacyV2Token },
+    });
+    assert.equal(legacyDlRes.status, 200);
+    assert.equal(await legacyDlRes.text(), 'legacy-ok');
+
+    // v3 token rejects tampered D1 object_key (keyHash mismatch -> 403)
+    const v3Minted = await mintAndRegister(db, { key: 'v3/secret.txt', etag: 'etag-v3', size: 5 });
+    db.rows.get(v3Minted.id).object_key = 'legacy/v2.txt';
+    const tamperedRes = await sharePublicOnRequest({
+      request: new Request(`https://enwaycloud.0000075.xyz/s/${v3Minted.token}`),
+      env: { ...TEST_ENV, R2_BUCKET: bucket, DB: db },
+      params: { token: v3Minted.token },
+    });
+    assert.equal(tamperedRes.status, 403);
 
     const [p, s] = token.split('.');
     assert.deepEqual(await verifyShareToken(`${p}.${s}=`, TEST_ENV), { ok: false, reason: 'invalid' });

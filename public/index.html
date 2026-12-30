@@ -2,30 +2,30 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261229_05" />
-  <link rel="modulepreload" href="/js/config.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/state.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/api.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/cache.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/ui.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/preview.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/upload.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/actions/zip.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/actions/share.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/actions/settings.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/actions.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/preview/security.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/preview/session.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/preview/image.js?v=20261229_05" />
-  <link rel="modulepreload" href="/js/preview/docs.js?v=20261229_05" />
+  <link rel="stylesheet" href="/style.css?v=20261230_01" />
+  <link rel="modulepreload" href="/js/config.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/state.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/api.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/cache.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/ui.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/preview.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/upload.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/actions/zip.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/actions/share.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/actions/settings.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/actions.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/preview/security.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/preview/session.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/preview/image.js?v=20261230_01" />
+  <link rel="modulepreload" href="/js/preview/docs.js?v=20261230_01" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📁</text></svg>" />
 </head>
 <body>
@@ -59,6 +59,7 @@
             id="password-input"
             class="input"
             placeholder="访问密码"
+            aria-label="访问密码"
             autocomplete="current-password"
             spellcheck="false"
             autocorrect="off"
@@ -258,7 +259,7 @@
           </div>
           <!-- 视图切换胶囊 -->
           <div class="view-switch-capsule">
-            <button id="btn-view-list" class="view-btn active" type="button" title="列表视图" aria-label="列表视图">
+            <button id="btn-view-list" class="view-btn active" type="button" title="列表视图" aria-label="列表视图" aria-pressed="true">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="8" x2="21" y1="6" y2="6"/>
                 <line x1="8" x2="21" y1="12" y2="12"/>
@@ -268,7 +269,7 @@
                 <line x1="3" x2="3.01" y1="18" y2="18"/>
               </svg>
             </button>
-            <button id="btn-view-grid" class="view-btn" type="button" title="网格视图" aria-label="网格视图">
+            <button id="btn-view-grid" class="view-btn" type="button" title="网格视图" aria-label="网格视图" aria-pressed="false">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <rect width="7" height="7" x="3" y="3" rx="1"/>
                 <rect width="7" height="7" x="14" y="3" rx="1"/>
@@ -411,24 +412,21 @@
                     <input type="checkbox" id="select-all-checkbox" class="custom-checkbox" aria-label="全选" />
                   </th>
                   <th class="col-name" data-sort="name">
-                    名称
-                    <span class="sort-icon">↕</span>
+                    <button type="button" class="th-sort-btn">名称<span class="sort-icon" aria-hidden="true">↕</span></button>
                   </th>
                   <th class="col-size" data-sort="size">
-                    大小
-                    <span class="sort-icon">↕</span>
+                    <button type="button" class="th-sort-btn">大小<span class="sort-icon" aria-hidden="true">↕</span></button>
                   </th>
                   <th class="col-date" data-sort="date">
-                    修改时间
-                    <span class="sort-icon">↕</span>
+                    <button type="button" class="th-sort-btn">修改时间<span class="sort-icon" aria-hidden="true">↕</span></button>
                   </th>
-                  <th class="col-actions" aria-label="操作"></th>
+                  <th class="col-actions" aria-label="操作"><span class="sr-only">操作</span></th>
                 </tr>
               </thead>
               <tbody id="file-tbody"></tbody>
             </table>
 
-            <!-- 空目录提示 -->
+            <!-- 空目录 / 加载失败提示 -->
             <div id="empty-hint" class="empty-hint" hidden>
               <div class="empty-icon-wrap">
                 <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -437,6 +435,7 @@
               </div>
               <p class="empty-title">当前目录为空</p>
               <p class="empty-sub">拖拽文件到此处，或点击上传按钮添加文件</p>
+              <button type="button" class="btn btn-primary btn-sm empty-retry-btn" data-empty-retry hidden>重新加载</button>
             </div>
           </div>
 
@@ -451,6 +450,7 @@
               </div>
               <p class="empty-title">当前目录为空</p>
               <p class="empty-sub">拖拽文件到此处，或点击上传按钮添加文件</p>
+              <button type="button" class="btn btn-primary btn-sm empty-retry-btn" data-empty-retry hidden>重新加载</button>
             </div>
           </div>
 
@@ -755,8 +755,8 @@
             id="mkdir-input"
             class="input"
             placeholder="输入文件夹名称"
+            aria-label="文件夹名称"
             maxlength="255"
-            pattern="[^/\\]+"
             title="文件夹名称不能包含 / 或 \"
             required
           />
@@ -810,6 +810,7 @@
             id="rename-input"
             class="input"
             placeholder="输入新名称"
+            aria-label="新名称"
             maxlength="255"
             required
             autocomplete="off"
@@ -1120,7 +1121,7 @@
         </button>
       </div>
       <form id="note-form">
-        <textarea id="note-input" class="input note-textarea" maxlength="500" placeholder="输入简短备注（最多 500 字，留空保存可清除；移动/重命名会自动保留）"></textarea>
+        <textarea id="note-input" class="input note-textarea" aria-label="文件备注" maxlength="500" placeholder="输入简短备注（最多 500 字，留空保存可清除；移动/重命名会自动保留）"></textarea>
         <p id="note-error" class="error-text" role="alert" hidden></p>
         <div class="modal-actions">
           <button type="button" id="btn-note-cancel" class="btn btn-ghost">取消</button>
@@ -1135,6 +1136,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261229_05"></script>
+  <script type="module" src="/app.js?v=20261230_01"></script>
 </body>
 </html>

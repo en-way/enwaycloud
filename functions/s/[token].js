@@ -9,6 +9,7 @@
 
 import {
   verifyShareToken,
+  computeShareKeyHash,
   hashSharePasscode,
   timingSafeEqualStr,
   isExactEtagMatch,
@@ -103,9 +104,9 @@ function sharedCardStyles() {
       --card: rgba(255, 255, 255, 0.88);
       --border: rgba(15, 23, 42, 0.08);
       --text: #111827;
-      --sub: #64748b;
-      --accent: #007aff;
-      --danger: #dc2626;
+      --sub: #475569;
+      --accent: #0066cc;
+      --danger: #d92d20;
       --danger-bg: rgba(220, 38, 38, 0.08);
     }
     * { box-sizing: border-box; }
@@ -249,7 +250,7 @@ function renderPasscodePage(token, fileName, fileSize, remainingDownloads, error
     <p class="meta">${escapeHtml(formatSizeShort(fileSize))}${escapeHtml(limitTip)} · 请输入提取码下载</p>
     ${errorMsg ? `<p class="err" role="alert">${escapeHtml(errorMsg)}</p>` : ''}
     <form method="POST" action="/s/${escapeHtml(encodeURIComponent(token))}" autocomplete="off">
-      <input class="field" type="password" name="passcode" maxlength="6" placeholder="请输入 4–6 位提取码" required autofocus />
+      <input class="field" type="password" name="passcode" aria-label="提取码" maxlength="6" placeholder="请输入 4–6 位提取码" required autofocus />
       <button class="submit-btn" type="submit">验证并下载</button>
     </form>
     <div class="foot">来自 R2 云盘 · 受提取码保护的临时分享</div>
@@ -324,13 +325,14 @@ export async function onRequest(context) {
     return renderErrorPage(403, '分享链接无效', '链接可能已损坏、被篡改，或因访问密码变更而全局失效。', isHead);
   }
 
-  const { id, key, etag: expectedEtag } = verified.payload;
-  const fileName = key.split('/').pop() || 'file';
+  const { version, id, key: tokenKey, etag: tokenEtag, keyHash } = verified.payload;
   if (!env.DB) {
     return renderErrorPage(503, '服务暂不可用', '数据库绑定未配置，请联系空间管理员。', isHead);
   }
 
   let shareRow;
+  let key = '';
+  let expectedEtag = '';
   try {
     shareRow = await env.DB.prepare(
       `SELECT id, object_key, etag, file_size, expires_at, revoked_at,
@@ -351,8 +353,22 @@ export async function onRequest(context) {
     if (Number(shareRow.expires_at) <= Math.floor(Date.now() / 1000)) {
       return renderErrorPage(410, '分享链接已过期', '该临时链接已超过有效期，请联系分享者重新生成。', isHead);
     }
-    if (shareRow.object_key !== key || !isExactEtagMatch(expectedEtag, shareRow.etag)) {
-      return renderErrorPage(403, '分享链接无效', '分享记录与令牌信息不一致，已拒绝访问。', isHead);
+    if (version === 3) {
+      const rowHash = await computeShareKeyHash(shareRow.object_key, shareRow.etag);
+      if (!rowHash || !keyHash || !await timingSafeEqualStr(rowHash, keyHash)) {
+        return renderErrorPage(403, '分享链接无效', '分享记录与令牌信息不一致，已拒绝访问。', isHead);
+      }
+      key = String(shareRow.object_key || '');
+      expectedEtag = String(shareRow.etag || '');
+    } else {
+      if (shareRow.object_key !== tokenKey || !isExactEtagMatch(tokenEtag, shareRow.etag)) {
+        return renderErrorPage(403, '分享链接无效', '分享记录与令牌信息不一致，已拒绝访问。', isHead);
+      }
+      key = tokenKey;
+      expectedEtag = tokenEtag;
+    }
+    if (!key) {
+      return renderErrorPage(403, '分享链接无效', '分享记录缺少目标文件路径，已拒绝访问。', isHead);
     }
     if (
       shareRow.max_downloads !== null
@@ -369,6 +385,7 @@ export async function onRequest(context) {
     });
     return renderErrorPage(500, '服务暂不可用', '校验分享状态时发生临时错误，请稍后重试。', isHead);
   }
+  const fileName = key.split('/').pop() || 'file';
 
   const hasPasscode = Boolean(shareRow.passcode_hash && shareRow.passcode_salt);
   const hasMaxLimit = shareRow.max_downloads !== null && shareRow.max_downloads !== undefined;
@@ -509,7 +526,7 @@ export async function onRequest(context) {
         'Content-Type': contentType,
         'ETag': currentEtag,
         'Accept-Ranges': hasMaxLimit ? 'none' : 'bytes',
-        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
         'Content-Disposition': buildContentDisposition(fileName),
       });
       if (obj.uploaded) {
@@ -581,7 +598,7 @@ export async function onRequest(context) {
       'Content-Type': contentType,
       'ETag': currentEtag,
       'Accept-Ranges': hasMaxLimit ? 'none' : 'bytes',
-      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
       'Content-Disposition': buildContentDisposition(fileName),
     });
     if (obj.uploaded) {

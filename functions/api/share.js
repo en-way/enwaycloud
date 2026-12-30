@@ -1,10 +1,10 @@
 /**
  * functions/api/share.js
- * 单文件分享链接管理接口（Cloudflare D1 share_links + HMAC-SHA256 v2 令牌）
+ * 单文件分享链接管理接口（Cloudflare D1 share_links + HMAC-SHA256 v3 隐私令牌）
  * 支持最大下载次数（如 1 次阅后即焚 / 5 次 / 10 次）、可选提取码（4–6 位盐值 HMAC 哈希）与撤销原因追踪
  *
  * GET    /api/share                   → 获取最近 200 条分享记录与全局状态统计
- * POST   /api/share                   → 签发 v2 令牌并写入 D1 share_links
+ * POST   /api/share                   → 签发 v3 隐私令牌（URL 不含明文路径）并写入 D1 share_links
  * DELETE /api/share?id=<id>           → 撤销单条分享链接（标记 revoke_reason='manual'）
  * DELETE /api/share?action=cleanup    → 一键清理已撤销、已过期或已达次数上限的记录
  */

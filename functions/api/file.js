@@ -217,7 +217,7 @@ async function handleGet(request, env, context) {
       ...(etag ? { 'ETag': etag } : {}),
       'Accept-Ranges': 'bytes',
       'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
     });
     if (lastModifiedStr) {
       headers.set('Last-Modified', lastModifiedStr);

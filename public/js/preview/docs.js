@@ -12,18 +12,19 @@ import {
   getFileType,
   escapeHtml,
   renderSvgIcon,
-} from '../config.js?v=20261229_05';
-import { dom } from '../state.js?v=20261229_05';
-import { apiFetch, downloadFile, showToast } from '../api.js?v=20261229_05';
-import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261229_05';
-import { loadScript } from '../vendor-loader.js?v=20261229_05';
+} from '../config.js?v=20261230_01';
+import { dom } from '../state.js?v=20261230_01';
+import { apiFetch, downloadFile, showToast } from '../api.js?v=20261230_01';
+import { getXlsxCache, setXlsxCache } from '../cache.js?v=20261230_01';
+import { loadScript } from '../vendor-loader.js?v=20261230_01';
 import {
   MAX_ZIP_EXTRACT_BYTES,
   readZipEntryWithLimit,
   sanitizeDocxZipBlob,
+  validateXlsxZipBuffer,
   sanitizeDocxContainer,
-} from './security.js?v=20261229_05';
-import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261229_05';
+} from './security.js?v=20261230_01';
+import { setPreviewCleanup, isPreviewSessionActive, renderPreviewFallback } from './session.js?v=20261230_01';
 
 const XLSX_VENDOR_SRC = VENDOR_URLS.xlsx;
 const MAX_ZIP_DISPLAY_ENTRIES = 500;
@@ -264,18 +265,24 @@ export async function renderExcelPreview(file, mediaUrl, sessionId, signal) {
     const fileVer = file.etag || file.uploaded || '';
     let buffer = getXlsxCache(file.key, fileVer);
     if (!buffer) {
-      const [, res] = await Promise.all([
+      const [, , res] = await Promise.all([
         loadScript(XLSX_VENDOR_SRC),
+        loadScript(VENDOR_URLS.jszip),
         apiFetch(mediaUrl, { signal }),
       ]);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       if (!isPreviewSessionActive(sessionId)) return;
-      if (stageTip) stageTip.textContent = '正在解析工作簿...';
+      if (stageTip) stageTip.textContent = '正在校验并解析工作簿...';
       buffer = await res.arrayBuffer();
+      if (!isPreviewSessionActive(sessionId)) return;
+      await validateXlsxZipBuffer(buffer, signal);
       if (!isPreviewSessionActive(sessionId)) return;
       setXlsxCache(file.key, buffer, fileVer);
     } else {
-      await loadScript(XLSX_VENDOR_SRC);
+      await Promise.all([
+        loadScript(XLSX_VENDOR_SRC),
+        loadScript(VENDOR_URLS.jszip),
+      ]);
       if (!isPreviewSessionActive(sessionId)) return;
     }
 

@@ -3,11 +3,11 @@
  * PDF Range 流式按页预览（适应屏宽 / 页码输入跳转 / 记忆进度 / 边缘手势翻页 / DPR 像素保护）
  */
 
-import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261229_05';
-import { dom } from '../state.js?v=20261229_05';
-import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261229_05';
-import { loadScript } from '../vendor-loader.js?v=20261229_05';
-import { setPreviewCleanup, isPreviewSessionActive, hasHigherModalOpen, renderPreviewFallback } from './session.js?v=20261229_05';
+import { SMALL_PDF_DIRECT_BYTES, PDF_RANGE_CHUNK_BYTES, VENDOR_URLS } from '../config.js?v=20261230_01';
+import { dom } from '../state.js?v=20261230_01';
+import { getPdfProgress, setPdfProgress } from '../cache.js?v=20261230_01';
+import { loadScript } from '../vendor-loader.js?v=20261230_01';
+import { setPreviewCleanup, isPreviewSessionActive, hasHigherModalOpen, renderPreviewFallback } from './session.js?v=20261230_01';
 
 const MAX_PDF_CANVAS_PIXELS = 16_000_000;
 
@@ -70,15 +70,15 @@ export async function renderPdfPreview(file, mediaUrl, sessionId) {
           <canvas id="pdf-canvas"></canvas>
         </div>
         <div class="pdf-controls-pill">
-          <button class="btn-icon" id="btn-pdf-prev" type="button" title="上一页" ${currentPageNum <= 1 ? 'disabled' : ''}>◀</button>
+          <button class="btn-icon" id="btn-pdf-prev" type="button" title="上一页" aria-label="上一页" ${currentPageNum <= 1 ? 'disabled' : ''}>◀</button>
           <span class="pdf-page-jump-slot" id="pdf-page-jump-slot">
-            <button class="pdf-page-indicator pdf-page-indicator-btn" id="pdf-page-indicator" type="button" title="点击输入页码跳转">${currentPageNum} / ${totalPages}</button>
+            <button class="pdf-page-indicator pdf-page-indicator-btn" id="pdf-page-indicator" type="button" title="点击输入页码跳转" aria-label="点击输入页码跳转">${currentPageNum} / ${totalPages}</button>
           </span>
-          <button class="btn-icon" id="btn-pdf-next" type="button" title="下一页" ${currentPageNum >= totalPages ? 'disabled' : ''}>▶</button>
+          <button class="btn-icon" id="btn-pdf-next" type="button" title="下一页" aria-label="下一页" ${currentPageNum >= totalPages ? 'disabled' : ''}>▶</button>
           <div class="pdf-divider"></div>
-          <button class="btn-icon" id="btn-pdf-zoom-out" type="button" title="缩小">-</button>
-          <button class="btn-icon" id="btn-pdf-fit" type="button" title="自适应宽度" style="font-size:11px;width:auto;padding:0 6px">适应</button>
-          <button class="btn-icon" id="btn-pdf-zoom-in" type="button" title="放大">+</button>
+          <button class="btn-icon" id="btn-pdf-zoom-out" type="button" title="缩小" aria-label="缩小">-</button>
+          <button class="btn-icon" id="btn-pdf-fit" type="button" title="自适应宽度" aria-label="自适应宽度" style="font-size:11px;width:auto;padding:0 6px">适应</button>
+          <button class="btn-icon" id="btn-pdf-zoom-in" type="button" title="放大" aria-label="放大">+</button>
         </div>
       </div>`;
 

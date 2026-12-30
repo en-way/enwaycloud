@@ -9,25 +9,25 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20261229_05';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261229_05';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261229_05';
+} from './config.js?v=20261230_01';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20261230_01';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20261230_01';
 import {
   dirCache,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20261229_05';
+} from './cache.js?v=20261230_01';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20261229_05';
+} from './ui.js?v=20261230_01';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20261229_05';
+} from './actions/zip.js?v=20261230_01';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -36,17 +36,17 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20261229_05';
+} from './actions/mobile.js?v=20261230_01';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20261229_05';
+} from './actions/share.js?v=20261230_01';
 import {
   openShareManagerModal,
   closeShareManagerModal,
   refreshShareBadge,
   registerShareManagerHandlers,
-} from './actions/share-manager.js?v=20261229_05';
+} from './actions/share-manager.js?v=20261230_01';
 import {
   loadFileMetaMap,
   toggleFileStar,
@@ -55,12 +55,12 @@ import {
   moveFileMetaEntries,
   removeFileMetaEntries,
   registerWorkspaceHandlers,
-} from './actions/workspace.js?v=20261229_05';
+} from './actions/workspace.js?v=20261230_01';
 import {
   openSettingsModal,
   closeSettingsModal,
   registerSettingsHandlers,
-} from './actions/settings.js?v=20261229_05';
+} from './actions/settings.js?v=20261230_01';
 
 export {
   deduplicateSelectedKeys,
@@ -612,18 +612,18 @@ export function openMoveModal(explicitKeys = null) {
     const badge = isCurrent ? ' (当前目录)' : (isSelfOrChild ? ' (不可移入自身)' : '');
 
     treeHtml += `
-      <div class="move-tree-item ${disabled ? 'disabled' : ''}" data-path="${escapeHtml(f)}" style="padding-left:${padLeft}px">
+      <button type="button" class="move-tree-item ${disabled ? 'disabled' : ''}" data-path="${escapeHtml(f)}" style="padding-left:${padLeft}px" ${disabled ? 'disabled' : ''}>
         ${renderSvgIcon('folder', 16)}
         <span>${escapeHtml(displayName)}</span>
         <span class="move-tree-badge">${badge}</span>
-      </div>`;
+      </button>`;
   });
 
   dom.moveFolderTree.innerHTML = treeHtml;
   dom.btnMoveConfirm.disabled = true;
   openOverlayModal(dom.moveModal);
 
-  dom.moveFolderTree.querySelectorAll('.move-tree-item:not(.disabled)').forEach(el => {
+  dom.moveFolderTree.querySelectorAll('.move-tree-item:not(:disabled)').forEach(el => {
     el.addEventListener('click', () => {
       dom.moveFolderTree.querySelectorAll('.move-tree-item').forEach(i => i.classList.remove('selected'));
       el.classList.add('selected');
