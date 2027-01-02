@@ -1,20 +1,21 @@
 /**
  * functions/api/file.js
- * 文件操作主路由入口：获取/预览/下载、普通上传、新建文件夹，并分发至 ./_file/* 子模块
+ * 文件操作主路由入口：获取/预览/下载、秒传握手、普通上传、新建文件夹，并分发至 ./_file/* 子模块
  *
  * 路由分发（通过 ?action= 参数区分）：
  *
- * GET    /api/file?key=xxx                                             → 预览/下载文件（含 XSS 沙箱与 Edge Cache）
+ * GET    /api/file?key=xxx                                             → 预览/下载文件（VFS 物理键映射 + XSS 沙箱 + Edge Cache）
  * GET    /api/file?key=xxx&download=1                                  → 强制下载
- * PUT    /api/file?key=xxx                                             → 普通上传（<= 100MB 小文件）
- * PUT    /api/file?key=xxx&action=mkdir                                → 新建文件夹（上传 0 字节占位符）
+ * POST   /api/file?action=instantUpload                                → <= 50MB SHA-256 秒传检测与原子绑定
+ * PUT    /api/file?key=xxx                                             → 普通上传（<= 100MB，VFS 下服务端实时计算 SHA-256 去重）
+ * PUT    /api/file?key=xxx&action=mkdir                                → 新建文件夹（VFS 模式下 0 R2 写入）
  * POST   /api/file?key=xxx&action=createMultipart                      → 创建 Multipart Upload，返回 uploadId
  * PUT    /api/file?key=xxx&action=uploadPart&uploadId=xxx&partNumber=N → 上传单个分块
  * POST   /api/file?key=xxx&action=completeMultipart                    → 完成分块上传
  * DELETE /api/file?key=xxx&action=abortMultipart&uploadId=xxx          → 中止分块上传
  * DELETE /api/file?key=xxx                                             → 删除文件或空文件夹
  * POST   /api/file?action=batchDelete                                  → 批量原子删除
- * POST   /api/file?action=move                                         → 移动/重命名
+ * POST   /api/file?action=move                                         → 移动/重命名（VFS 毫秒级整目录事务）
  */
 
 import {
@@ -25,13 +26,16 @@ import {
   isStrongEtagMatch,
   isIfRangeSatisfied,
   formatQuotedEtag,
+  readTextWithLimit,
   logStructured,
 } from './_utils.js';
 import { DANGEROUS_MIME_TYPES, MIME_MAP, inferContentType } from './_file/mime.js';
 import {
   MAX_EDGE_CACHE_BYTES,
+  MAX_JSON_BODY_BYTES,
   MAX_SIMPLE_PUT_BYTES,
   getRequestId,
+  isPlainObject,
   purgeEdgeCache,
 } from './_file/common.js';
 import {
@@ -46,6 +50,15 @@ import {
   handleMove,
 } from './_file/batch.js';
 import {
+  DEDUP_MAX_BYTES,
+  SHA256_HEX_RE,
+  hexFromBytes,
+  generatePhysicalBlobKey,
+  isVfsReady,
+  resolveVfsObject,
+  vfsInstantUpload,
+  vfsCommitFile,
+  vfsMkdir,
   upsertIndexedObject,
   revokeSharesByKeys,
   recordAuditLog,
@@ -54,6 +67,24 @@ import {
 } from './_d1.js';
 
 export { MIME_MAP, inferContentType };
+
+async function deletePhysicalBlobsSafely(bucket, r2Keys, requestId, label) {
+  if (!bucket || !Array.isArray(r2Keys) || r2Keys.length === 0) return;
+  const unique = Array.from(new Set(r2Keys.filter(Boolean)));
+  for (let i = 0; i < unique.length; i += 1000) {
+    const chunk = unique.slice(i, i + 1000);
+    try {
+      await bucket.delete(chunk.length === 1 ? chunk[0] : chunk);
+    } catch (err) {
+      logStructured('warn', 'vfs.r2_gc_delete_failed', {
+        requestId,
+        label,
+        count: chunk.length,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+}
 
 function evaluateConditionalPreconditions(request, etag, lastModifiedStr) {
   const ifMatch = request.headers.get('If-Match');
@@ -85,7 +116,6 @@ function evaluateConditionalPreconditions(request, etag, lastModifiedStr) {
 
 /**
  * GET /api/file?key=xxx[&download=1]
- * 获取/预览/下载文件 (集成 Range 单次精确读取、If-Range/304/412 条件校验、XSS 沙箱头与 Cloudflare Edge 缓存)
  */
 async function handleGet(request, env, context) {
   const requestId = getRequestId(context);
@@ -97,8 +127,6 @@ async function handleGet(request, env, context) {
   const key = keyCheck.key;
   const forceDownload = url.searchParams.get('download') === '1';
 
-  // 1. 规范化边缘缓存检查：剥离 ?v= 等非 key 参数，确保 purgeEdgeCache 按 key 精准清理
-  //    同时对 Range 请求也先查 caches.default（Cloudflare 官方支持由缓存完整响应切片返回 206）
   const rangeHeader = request.headers.get('Range');
   const ifRangeHeader = request.headers.get('If-Range');
   const versionParam = (url.searchParams.get('v') || '').trim();
@@ -140,7 +168,6 @@ async function handleGet(request, env, context) {
             }
           }
         };
-        // 若缓存返回 416 且缺失 ETag/Last-Modified，携带条件请求头时回源 R2 以保证条件头优先于 Range
         if (cachedResponse.status === 416 && hasCondHeaders && !cachedEtag && !lastModified) {
           cancelCachedBody();
         } else {
@@ -165,12 +192,20 @@ async function handleGet(request, env, context) {
     } catch (_) {}
   }
 
+  let physicalKey = key;
+  if (env.DB && await isVfsReady(env.DB)) {
+    const vfsNode = await resolveVfsObject(env.DB, key);
+    if (!vfsNode || vfsNode.isDir || !vfsNode.r2Key) {
+      return jsonResponse({ error: '文件不存在', key }, 404);
+    }
+    physicalKey = vfsNode.r2Key;
+  }
+
   let precheckedSize = null;
   try {
-    // 2. 若携带 Range + If-Range，先查 head 严格判定强 ETag / IMF-fixdate（R2 get 不自行处理 If-Range）
     let useRange = Boolean(rangeHeader);
     if (rangeHeader && ifRangeHeader) {
-      const meta = await env.R2_BUCKET.head(key);
+      const meta = await env.R2_BUCKET.head(physicalKey);
       if (!meta) {
         return jsonResponse({ error: '文件不存在', key }, 404);
       }
@@ -181,7 +216,7 @@ async function handleGet(request, env, context) {
       }
     }
 
-    const object = await env.R2_BUCKET.get(key, {
+    const object = await env.R2_BUCKET.get(physicalKey, {
       range: useRange ? request.headers : undefined,
       onlyIf: request.headers,
     });
@@ -197,7 +232,6 @@ async function handleGet(request, env, context) {
     const etag = formatQuotedEtag(object.httpEtag || object.etag || '');
     const lastModifiedStr = object.uploaded ? object.uploaded.toUTCString() : '';
 
-    // 3. 命中条件请求：区分 412 Precondition Failed（If-Match/If-Unmodified-Since）与 304 Not Modified
     if (!object.body) {
       const condStatus = evaluateConditionalPreconditions(request, etag, lastModifiedStr);
       const status = condStatus === 412 ? 412 : 304;
@@ -226,7 +260,6 @@ async function handleGet(request, env, context) {
     const safeAsciiName = fileName.replace(/[^\x20-\x7E]|["\\]/g, '_') || 'file';
     const encodedFileName = encodeURIComponent(fileName).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
     if (forceDownload || isDangerousMime) {
-      // 对下载或高危可执行文件（HTML/SVG/XML/JS）强制 attachment，杜绝同源 XSS
       headers.set(
         'Content-Disposition',
         `attachment; filename="${safeAsciiName}"; filename*=UTF-8''${encodedFileName}`
@@ -238,7 +271,6 @@ async function handleGet(request, env, context) {
       );
     }
 
-    // 4. 处理 Range 206 Partial Content（防止 0 字节文件产生 bytes 0--1/0）
     if (useRange && object.range) {
       const totalSize = object.size ?? 0;
       const offset = typeof object.range.suffix === 'number'
@@ -267,10 +299,8 @@ async function handleGet(request, env, context) {
       return new Response(object.body, { status: 206, headers });
     }
 
-    // 5. 完整 200 响应
     headers.set('Content-Length', object.size.toString());
 
-    // 写入 Cloudflare 边缘缓存（仅针对状态码 200、非 Range、非下载且 < 15MB 的常规文件）
     if (cache && !useRange && !forceDownload && object.size < MAX_EDGE_CACHE_BYTES && context && typeof context.waitUntil === 'function') {
       const [clientBody, cacheBody] = object.body.tee();
       const cacheHeaders = new Headers(headers);
@@ -288,7 +318,7 @@ async function handleGet(request, env, context) {
     if (rangeHeader && !(err instanceof RangeError) && /range\s*not\s*satisfiable|\b(range|unsatisfiable)\b/i.test(msg)) {
       let totalSize = precheckedSize;
       if (totalSize === null && typeof env.R2_BUCKET.head === 'function') {
-        const meta = await env.R2_BUCKET.head(key).catch(() => null);
+        const meta = await env.R2_BUCKET.head(physicalKey).catch(() => null);
         if (meta && Number.isFinite(meta.size)) {
           totalSize = meta.size;
         }
@@ -313,8 +343,84 @@ async function handleGet(request, env, context) {
 }
 
 /**
+ * POST /api/file?action=instantUpload
+ * <= 50 MB 自动 SHA-256 秒传握手（命中已有物理 Blob 时 0 R2 写入直接完成）
+ */
+async function handleInstantUpload(request, env, context) {
+  const requestId = getRequestId(context);
+  if (!env.DB || !(await isVfsReady(env.DB))) {
+    return jsonResponse({ hit: false, vfs: false });
+  }
+
+  const contentLength = Number(request.headers.get('Content-Length'));
+  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) {
+    return jsonResponse({ error: '请求体过大' }, 413);
+  }
+  const readRes = await readTextWithLimit(request, MAX_JSON_BODY_BYTES);
+  if (!readRes.ok) {
+    return jsonResponse({ error: readRes.reason === 'too_large' ? '请求体过大' : '请求体读取失败' }, readRes.reason === 'too_large' ? 413 : 400);
+  }
+  let body = null;
+  try {
+    body = JSON.parse(readRes.text);
+  } catch (_) {
+    return jsonResponse({ error: '请求体必须为有效 JSON' }, 400);
+  }
+  if (!isPlainObject(body)) {
+    return jsonResponse({ error: '请求体必须为 JSON 对象' }, 400);
+  }
+
+  const keyCheck = validateAndNormalizeKey(body.key, { allowDir: false });
+  if (!keyCheck.ok) {
+    return jsonResponse({ error: keyCheck.error }, 400);
+  }
+  const key = keyCheck.key;
+  const sha256 = String(body.sha256 || '').trim().toLowerCase();
+  const size = Number(body.size);
+  if (!SHA256_HEX_RE.test(sha256) || !Number.isInteger(size) || size < 0 || size > DEDUP_MAX_BYTES) {
+    return jsonResponse({ hit: false });
+  }
+
+  try {
+    const contentType = inferContentType(key);
+    const res = await vfsInstantUpload(env.DB, { key, sha256, size, contentType });
+    if (res.conflictDir) {
+      return jsonResponse({ error: '目标路径已存在同名文件夹' }, 409);
+    }
+    if (!res.hit) {
+      return jsonResponse({ hit: false });
+    }
+    purgeEdgeCache(context, request.url, key);
+    if (res.gcR2Keys?.length > 0) {
+      await deletePhysicalBlobsSafely(env.R2_BUCKET, res.gcR2Keys, requestId, 'instantUpload.gc');
+    }
+    recordAuditLog(context, env, request, {
+      action: 'file.instant_upload',
+      targetKey: key,
+      detail: `秒传去重（${res.size} B）`,
+    });
+    return jsonResponse({
+      success: true,
+      hit: true,
+      key,
+      etag: res.etag,
+      size: res.size,
+      uploaded: res.uploadedAt,
+      message: '秒传成功',
+    });
+  } catch (err) {
+    logStructured('error', 'file.instant_upload_failed', {
+      requestId,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return jsonResponse({ error: '秒传校验失败，请稍后重试' }, 500);
+  }
+}
+
+/**
  * PUT /api/file?key=xxx
- * 普通上传（<= 100MB 小文件，服务端基于扩展名白名单安全推断 Content-Type）
+ * 普通上传（<= 100MB 小文件；VFS 模式下写入唯一不可变物理键并实时计算 SHA-256 参与去重）
  */
 async function handlePut(request, env, context) {
   const requestId = getRequestId(context);
@@ -330,8 +436,95 @@ async function handlePut(request, env, context) {
     return jsonResponse({ error: '单次上传体积超过上限（100 MB），请使用分块上传' }, 413);
   }
 
+  const contentType = inferContentType(key);
+  const vfsActive = Boolean(env.DB && await isVfsReady(env.DB));
+
+  if (vfsActive) {
+    const claimedSha = (request.headers.get('X-Content-Sha256') || '').trim().toLowerCase();
+    if (claimedSha && !SHA256_HEX_RE.test(claimedSha)) {
+      return jsonResponse({ error: 'X-Content-Sha256 格式无效' }, 400);
+    }
+
+    const shouldHash = !Number.isFinite(contentLength) || contentLength <= DEDUP_MAX_BYTES;
+    const r2Key = generatePhysicalBlobKey(claimedSha || null);
+    let putObj = null;
+    let computedSha = null;
+
+    try {
+      if (shouldHash && request.body && typeof crypto !== 'undefined' && typeof crypto.DigestStream === 'function' && typeof request.body.tee === 'function') {
+        // Cloudflare Workers 零拷贝双流 tee：边写 R2 边计算真实 SHA-256
+        const [r2Stream, hashStream] = request.body.tee();
+        const digestStream = new crypto.DigestStream('SHA-256');
+        const [resPut] = await Promise.all([
+          env.R2_BUCKET.put(r2Key, r2Stream, { httpMetadata: { contentType } }),
+          hashStream.pipeTo(digestStream),
+        ]);
+        putObj = resPut;
+        computedSha = hexFromBytes(new Uint8Array(await digestStream.digest));
+      } else if (shouldHash) {
+        // Node / 兼容运行时回退：读取体计算真实 SHA-256 后写入 R2
+        const rawBuf = request.body ? new Uint8Array(await request.arrayBuffer()) : new Uint8Array(0);
+        if (rawBuf.byteLength > MAX_SIMPLE_PUT_BYTES) {
+          return jsonResponse({ error: '单次上传体积超过上限（100 MB），请使用分块上传' }, 413);
+        }
+        if (rawBuf.byteLength <= DEDUP_MAX_BYTES) {
+          const digest = await crypto.subtle.digest('SHA-256', rawBuf);
+          computedSha = hexFromBytes(new Uint8Array(digest));
+        }
+        putObj = await env.R2_BUCKET.put(r2Key, rawBuf, { httpMetadata: { contentType } });
+      } else {
+        putObj = await env.R2_BUCKET.put(r2Key, request.body, { httpMetadata: { contentType } });
+      }
+
+      const actualSize = Number(putObj?.size ?? (Number.isFinite(contentLength) ? contentLength : 0));
+      if (claimedSha && computedSha && claimedSha !== computedSha) {
+        await deletePhysicalBlobsSafely(env.R2_BUCKET, [r2Key], requestId, 'put.sha_mismatch');
+        return jsonResponse({ error: '文件完整性校验失败（SHA-256 不匹配），请重试上传' }, 400);
+      }
+
+      const finalSha = (computedSha && actualSize <= DEDUP_MAX_BYTES) ? computedSha : null;
+      const commit = await vfsCommitFile(env.DB, {
+        key,
+        r2Key,
+        sha256: finalSha,
+        size: actualSize,
+        etag: putObj?.etag || null,
+        contentType,
+        uploadedAt: putObj?.uploaded || new Date(),
+      });
+
+      purgeEdgeCache(context, request.url, key);
+      if (commit.gcR2Keys?.length > 0) {
+        await deletePhysicalBlobsSafely(env.R2_BUCKET, commit.gcR2Keys, requestId, 'put.gc');
+      }
+      recordAuditLog(context, env, request, {
+        action: 'file.upload',
+        targetKey: key,
+        detail: `${actualSize} B${commit.deduped ? '（去重复用）' : ''}`,
+      });
+      return jsonResponse({
+        success: true,
+        key,
+        etag: commit.etag || putObj?.etag || null,
+        deduped: commit.deduped,
+        message: '上传成功',
+      });
+    } catch (err) {
+      await deletePhysicalBlobsSafely(env.R2_BUCKET, [r2Key], requestId, 'put.rollback');
+      if (err && err.status === 409) {
+        return jsonResponse({ error: err.message || '目标路径冲突' }, 409);
+      }
+      logStructured('error', 'file.put_failed', {
+        requestId,
+        key,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return jsonResponse({ error: '上传失败，请稍后重试' }, 500);
+    }
+  }
+
+  // 非 VFS 降级路径（如无 D1 绑定的 Preview 环境）
   try {
-    const contentType = inferContentType(key);
     const putObj = await env.R2_BUCKET.put(key, request.body, {
       httpMetadata: { contentType },
     });
@@ -370,7 +563,7 @@ async function handlePut(request, env, context) {
 
 /**
  * PUT /api/file?key=xxx&action=mkdir
- * 新建文件夹（在 R2 中上传一个 0 字节的占位对象，key 以 / 结尾）
+ * 新建文件夹（VFS 模式下仅写 D1，0 R2 写入；无 DB 降级模式写入 R2 0 字节占位符）
  */
 async function handleMkdir(request, env, context) {
   const requestId = getRequestId(context);
@@ -382,6 +575,16 @@ async function handleMkdir(request, env, context) {
   const key = keyCheck.key;
 
   try {
+    if (env.DB && await isVfsReady(env.DB)) {
+      await vfsMkdir(env.DB, key);
+      purgeEdgeCache(context, request.url, key);
+      recordAuditLog(context, env, request, {
+        action: 'folder.mkdir',
+        targetKey: key,
+      });
+      return jsonResponse({ success: true, key, message: '文件夹创建成功' });
+    }
+
     await env.R2_BUCKET.put(key, new Uint8Array(0), {
       httpMetadata: { contentType: 'application/x-directory' },
     });
@@ -449,6 +652,9 @@ export async function onRequest(context) {
     }
 
     if (method === 'POST') {
+      if (action === 'instantUpload') {
+        return await handleInstantUpload(request, env, context);
+      }
       if (action === 'batchDelete') {
         return await handleBatchDelete(request, env, context);
       }

@@ -10,14 +10,14 @@ import {
   getFileType,
   renderFileBadge,
   escapeHtml,
-} from '../config.js?v=20261230_01';
+} from '../config.js?v=20270102_01';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20261230_01';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261230_01';
+} from '../state.js?v=20270102_01';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_01';
 
 let shareManagerHandlers = {
   onBeforeOpen: () => {},

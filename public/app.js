@@ -2,7 +2,7 @@
  * public/app.js — R2 云盘前端入口协调模块 (原生 ES Modules · HttpOnly Cookie 会话版)
  */
 
-import { API, DIR_CACHE_TTL } from './js/config.js?v=20261230_01';
+import { API, DIR_CACHE_TTL } from './js/config.js?v=20270102_01';
 import {
   state,
   dom,
@@ -11,8 +11,8 @@ import {
   isModalVisible,
   activateFocusTrap,
   deactivateFocusTrap,
-} from './js/state.js?v=20261230_01';
-import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20261230_01';
+} from './js/state.js?v=20270102_01';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20270102_01';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -21,7 +21,7 @@ import {
   updateStorageUI,
   bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
-} from './js/cache.js?v=20261230_01';
+} from './js/cache.js?v=20270102_01';
 import {
   setLoading,
   renderBreadcrumb,
@@ -38,9 +38,9 @@ import {
   expandAncestors,
   setSearchQuery,
   clearSearchState,
-} from './js/ui.js?v=20261230_01';
-import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20261230_01';
-import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20261230_01';
+} from './js/ui.js?v=20270102_01';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20270102_01';
+import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20270102_01';
 import {
   closeMkdirModal,
   closeRenameModal,
@@ -63,7 +63,7 @@ import {
   isFabMenuOpen,
   abortActiveZipDownload,
   registerActionNavHandlers,
-} from './js/actions.js?v=20261230_01';
+} from './js/actions.js?v=20270102_01';
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });
@@ -471,6 +471,10 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
       let nextFiles = [];
       let isTruncatedDir = false;
 
+      if (typeof data.vfs === 'boolean') {
+        state.vfsEnabled = data.vfs;
+      }
+
       if (data.all) {
         const fetchedObjects = Array.isArray(data.objects) ? data.objects : [];
         if (data.truncated) {
@@ -501,6 +505,9 @@ export async function loadFiles(prefix = '', forceRefresh = false) {
           }
           const dirData = await dirRes.json();
           if (!isSessionAlive()) return null;
+          if (typeof dirData.vfs === 'boolean') {
+            state.vfsEnabled = dirData.vfs;
+          }
           nextFolders = dirData.folders || [];
           nextFiles = dirData.files || [];
           isTruncatedDir = Boolean(dirData.truncated);
