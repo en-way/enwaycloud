@@ -14,32 +14,32 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20270102_01';
-import { state, dom, $, isModalVisible } from './state.js?v=20270102_01';
-import { apiFetch, showToast, showConfirm } from './api.js?v=20270102_01';
-import { optimisticAddFile } from './cache.js?v=20270102_01';
+} from './config.js?v=20270102_02';
+import { state, dom, $, isModalVisible } from './state.js?v=20270102_02';
+import { apiFetch, showToast, showConfirm } from './api.js?v=20270102_02';
+import { optimisticAddFile } from './cache.js?v=20270102_02';
 import {
   DEDUP_HASH_MAX_BYTES,
   computeFileSha256,
   tryInstantUpload,
-} from './upload/hash.js?v=20270102_01';
+} from './upload/hash.js?v=20270102_02';
 import {
   validateUploadKey,
   normalizeUploadRelativePath,
   buildPasteFileName,
   collectDroppedEntries,
-} from './upload/paths.js?v=20270102_01';
+} from './upload/paths.js?v=20270102_02';
 import {
   buildResumeFingerprint,
   pruneMultipartResumeMap,
   loadMultipartResumeMap,
   saveMultipartResumeEntry,
   removeMultipartResumeEntry,
-} from './upload/resume.js?v=20270102_01';
+} from './upload/resume.js?v=20270102_02';
 import {
   uploadSimple,
   uploadMultipart,
-} from './upload/transport.js?v=20270102_01';
+} from './upload/transport.js?v=20270102_02';
 
 export {
   DEDUP_HASH_MAX_BYTES,

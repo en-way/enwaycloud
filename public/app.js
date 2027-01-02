@@ -2,7 +2,7 @@
  * public/app.js — R2 云盘前端入口协调模块 (原生 ES Modules · HttpOnly Cookie 会话版)
  */
 
-import { API, DIR_CACHE_TTL } from './js/config.js?v=20270102_01';
+import { API, DIR_CACHE_TTL } from './js/config.js?v=20270102_02';
 import {
   state,
   dom,
@@ -11,8 +11,8 @@ import {
   isModalVisible,
   activateFocusTrap,
   deactivateFocusTrap,
-} from './js/state.js?v=20270102_01';
-import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20270102_01';
+} from './js/state.js?v=20270102_02';
+import { apiFetch, showToast, cancelActiveConfirm } from './js/api.js?v=20270102_02';
 import {
   dirCache,
   saveDirCacheToStorage,
@@ -21,7 +21,7 @@ import {
   updateStorageUI,
   bumpVirtualTreeVersion,
   registerCacheUiCallbacks,
-} from './js/cache.js?v=20270102_01';
+} from './js/cache.js?v=20270102_02';
 import {
   setLoading,
   renderBreadcrumb,
@@ -38,9 +38,9 @@ import {
   expandAncestors,
   setSearchQuery,
   clearSearchState,
-} from './js/ui.js?v=20270102_01';
-import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20270102_01';
-import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20270102_01';
+} from './js/ui.js?v=20270102_02';
+import { openPreview, closePreview, registerPreviewShareHandler } from './js/preview.js?v=20270102_02';
+import { isUploadMenuOpen, closeUploadMenu } from './js/upload.js?v=20270102_02';
 import {
   closeMkdirModal,
   closeRenameModal,
@@ -63,7 +63,7 @@ import {
   isFabMenuOpen,
   abortActiveZipDownload,
   registerActionNavHandlers,
-} from './js/actions.js?v=20270102_01';
+} from './js/actions.js?v=20270102_02';
 
 // 注册无环 UI 回调
 registerCacheUiCallbacks({ renderFileList, updateSelectionUI });

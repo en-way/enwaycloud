@@ -298,3 +298,78 @@ export async function hashSharePasscode(passcode, saltHex, env) {
     .map(b => b.toString(16).padStart(2, '0'))
     .join('');
 }
+
+export const SHARE_AUTH_COOKIE_NAME = 'r2_share_auth';
+export const SHARE_AUTH_COOKIE_MAX_TTL = 3600; // 最长 1 小时
+
+/**
+ * 签发绑定单个 shareId 的文件夹分享提取码短效验证令牌（独立域 share-auth-v1）
+ */
+export async function signShareAuthCookie(shareId, env, ttlSeconds = SHARE_AUTH_COOKIE_MAX_TTL) {
+  if (!SHARE_ID_RE.test(String(shareId || ''))) {
+    throw new Error('Invalid shareId for share auth cookie');
+  }
+  const safeTtl = Math.max(60, Math.min(SHARE_AUTH_COOKIE_MAX_TTL, Math.floor(Number(ttlSeconds) || SHARE_AUTH_COOKIE_MAX_TTL)));
+  const exp = Math.floor(Date.now() / 1000) + safeTtl;
+  const payload = JSON.stringify({ v: 1, p: 'share_auth', j: shareId, exp });
+  const payloadB64 = toBase64Url(encoder.encode(payload));
+  const hmacKey = await getShareHmacKey(env);
+  const sigBuffer = await crypto.subtle.sign('HMAC', hmacKey, encoder.encode(`share-auth-v1:${payloadB64}`));
+  const sigB64 = toBase64Url(new Uint8Array(sigBuffer));
+  return { cookieValue: `${payloadB64}.${sigB64}`, exp, maxAge: safeTtl };
+}
+
+/**
+ * 严格校验文件夹分享提取码验证 Cookie（强制比对 expectedShareId，防跨链接复用）
+ */
+export async function verifyShareAuthCookie(cookieValue, expectedShareId, env) {
+  if (!cookieValue || typeof cookieValue !== 'string' || cookieValue.length > 512) return false;
+  if (!expectedShareId || !SHARE_ID_RE.test(String(expectedShareId))) return false;
+  const parts = cookieValue.split('.');
+  if (parts.length !== 2) return false;
+  const [payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64 || !BASE64URL_RE.test(payloadB64) || !BASE64URL_RE.test(sigB64) || sigB64.length !== 43) {
+    return false;
+  }
+  try {
+    const hmacKey = await getShareHmacKey(env);
+    const sigBytes = fromBase64Url(sigB64);
+    if (sigBytes.length !== 32 || toBase64Url(sigBytes) !== sigB64) return false;
+    const valid = await crypto.subtle.verify('HMAC', hmacKey, sigBytes, encoder.encode(`share-auth-v1:${payloadB64}`));
+    if (!valid) return false;
+    const payloadBytes = fromBase64Url(payloadB64);
+    if (toBase64Url(payloadBytes) !== payloadB64) return false;
+    const payload = JSON.parse(decoder.decode(payloadBytes));
+    if (
+      !payload
+      || payload.v !== 1
+      || payload.p !== 'share_auth'
+      || payload.j !== expectedShareId
+      || typeof payload.exp !== 'number'
+      || !Number.isFinite(payload.exp)
+    ) {
+      return false;
+    }
+    return payload.exp > Math.floor(Date.now() / 1000);
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * 构造严格绑定 Path=/s/<token> 的 HttpOnly SameSite=Lax 提取码验证 Cookie
+ */
+export function buildShareAuthCookie(cookieValue, rawToken, requestUrl, maxAge = SHARE_AUTH_COOKIE_MAX_TTL) {
+  const isHttps = new URL(requestUrl).protocol === 'https:';
+  const safeToken = String(rawToken || '').replace(/[^A-Za-z0-9._-]/g, '');
+  const parts = [
+    `${SHARE_AUTH_COOKIE_NAME}=${encodeURIComponent(cookieValue)}`,
+    `Path=/s/${safeToken}`,
+    `Max-Age=${Math.max(0, Math.floor(Number(maxAge) || 0))}`,
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isHttps) parts.push('Secure');
+  return parts.join('; ');
+}
+

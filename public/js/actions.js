@@ -7,24 +7,25 @@ import {
   API,
   getFileName,
   hasFullVirtualTree,
-} from './config.js?v=20270102_01';
-import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20270102_01';
-import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20270102_01';
+} from './config.js?v=20270102_02';
+import { state, dom, openOverlayModal, closeOverlayModal } from './state.js?v=20270102_02';
+import { apiFetch, downloadFile, showToast, showConfirm } from './api.js?v=20270102_02';
 import {
+  getFolderStats,
   optimisticAddFolder,
   optimisticRemoveItems,
   optimisticMoveItems,
-} from './cache.js?v=20270102_01';
+} from './cache.js?v=20270102_02';
 import {
   updateSelectionUI,
   clearSelection,
-} from './ui.js?v=20270102_01';
+} from './ui.js?v=20270102_02';
 import {
   deduplicateSelectedKeys,
   planZipDownloadTargets,
   downloadSelectionAsZip,
   abortActiveZipDownload,
-} from './actions/zip.js?v=20270102_01';
+} from './actions/zip.js?v=20270102_02';
 import {
   registerMobileActionHandlers,
   isFabMenuOpen,
@@ -33,17 +34,17 @@ import {
   isRowSheetOpen,
   openRowSheet,
   closeRowSheet,
-} from './actions/mobile.js?v=20270102_01';
+} from './actions/mobile.js?v=20270102_02';
 import {
   openShareModal,
   closeShareModal,
-} from './actions/share.js?v=20270102_01';
+} from './actions/share.js?v=20270102_02';
 import {
   openShareManagerModal,
   closeShareManagerModal,
   refreshShareBadge,
   registerShareManagerHandlers,
-} from './actions/share-manager.js?v=20270102_01';
+} from './actions/share-manager.js?v=20270102_02';
 import {
   loadFileMetaMap,
   toggleFileStar,
@@ -52,18 +53,18 @@ import {
   moveFileMetaEntries,
   removeFileMetaEntries,
   registerWorkspaceHandlers,
-} from './actions/workspace.js?v=20270102_01';
+} from './actions/workspace.js?v=20270102_02';
 import {
   openSettingsModal,
   closeSettingsModal,
   registerSettingsHandlers,
-} from './actions/settings.js?v=20270102_01';
+} from './actions/settings.js?v=20270102_02';
 import {
   executeChunkedMove,
   expandFolderForMoveDegraded,
   openMoveModal,
   closeMoveModal,
-} from './actions/move-modal.js?v=20270102_01';
+} from './actions/move-modal.js?v=20270102_02';
 
 export {
   deduplicateSelectedKeys,
@@ -470,7 +471,12 @@ export async function runSingleItemAction(action, key, providedEntry = null) {
       if (!entry.isFolder) openNoteModal(entry.key);
       break;
     case 'share':
-      if (!entry.isFolder && entry.file) openShareModal(entry.file);
+      if (entry.isFolder) {
+        const stat = getFolderStats(entry.key);
+        openShareModal({ key: entry.key, isDir: true, size: stat?.size ?? 0 });
+      } else if (entry.file) {
+        openShareModal(entry.file);
+      }
       break;
     case 'rename':
       openRenameModal(entry.key);

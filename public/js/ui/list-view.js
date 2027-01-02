@@ -10,10 +10,10 @@ import {
   getFileType,
   escapeHtml,
   renderFileBadge,
-} from '../config.js?v=20270102_01';
-import { state, dom } from '../state.js?v=20270102_01';
-import { getFolderStats } from '../cache.js?v=20270102_01';
-import { formatFolderMeta, syncEmptyHintCopy } from './filter.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
+import { state, dom } from '../state.js?v=20270102_02';
+import { getFolderStats } from '../cache.js?v=20270102_02';
+import { formatFolderMeta, syncEmptyHintCopy, isNoteMatchedByQuery } from './filter.js?v=20270102_02';
 
 export const ROW_ACTION_ICONS = {
   preview: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`,
@@ -31,6 +31,7 @@ export const ROW_ACTION_ICONS = {
 function buildRowActionsHtml(isFolder, isStarred = false) {
   const previewLabel = isFolder ? '打开文件夹' : '预览';
   const downloadLabel = isFolder ? '打包下载文件夹 (.zip)' : '下载';
+  const shareLabel = isFolder ? '分享文件夹' : '分享下载链接';
   return `
     <div class="row-actions-wrap">
       <div class="row-hover-actions">
@@ -38,7 +39,7 @@ function buildRowActionsHtml(isFolder, isStarred = false) {
         <button type="button" class="row-action-btn" data-item-action="download" title="${downloadLabel}" aria-label="${downloadLabel}">${ROW_ACTION_ICONS.download}</button>
         ${isFolder ? '' : `<button type="button" class="row-action-btn ${isStarred ? 'is-starred' : ''}" data-item-action="star" title="${isStarred ? '取消收藏' : '收藏星标'}" aria-label="${isStarred ? '取消收藏' : '收藏星标'}">${isStarred ? ROW_ACTION_ICONS.starFilled : ROW_ACTION_ICONS.star}</button>`}
         ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="note" title="编辑备注" aria-label="编辑备注">${ROW_ACTION_ICONS.note}</button>`}
-        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
+        <button type="button" class="row-action-btn" data-item-action="share" title="${shareLabel}" aria-label="${shareLabel}">${ROW_ACTION_ICONS.share}</button>
         <button type="button" class="row-action-btn" data-item-action="rename" title="重命名" aria-label="重命名">${ROW_ACTION_ICONS.rename}</button>
         <button type="button" class="row-action-btn" data-item-action="move" title="移动" aria-label="移动">${ROW_ACTION_ICONS.move}</button>
         <button type="button" class="row-action-btn is-danger" data-item-action="delete" title="删除" aria-label="删除">${ROW_ACTION_ICONS.delete}</button>
@@ -101,8 +102,9 @@ export function renderListView(folders, files, isFiltered, shouldAnimate, render
     const type = getFileType(file.key);
     const isSelected = state.selectedKeys.has(file.key);
     const fMeta = state.fileMeta instanceof Map ? state.fileMeta.get(file.key) : null;
-    const isStarred = Boolean(fMeta?.starred);
-    const noteText = fMeta?.note || '';
+    const isStarred = Boolean(fMeta ? fMeta.starred : file.starred);
+    const noteText = (fMeta && typeof fMeta.note === 'string') ? fMeta.note : String(file.note || '');
+    const isNoteMatch = Boolean(noteText && (file.matchedNote || isNoteMatchedByQuery(noteText, state.searchQuery)));
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
     const formattedSize = formatSize(file.size);
@@ -136,7 +138,7 @@ export function renderListView(folders, files, isFiltered, shouldAnimate, render
               <span class="file-name-text" title="${escapeHtml(file.key)}">${escapeHtml(name)}</span>
               ${isStarred ? '<span class="file-star-dot" title="已收藏" aria-label="已收藏">★</span>' : ''}
             </div>
-            ${noteText ? `<span class="file-note-chip" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}
+            ${noteText ? `<span class="file-note-chip ${isNoteMatch ? 'is-match' : ''}" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}
             <span class="file-meta-sub">${subLine}</span>
           </div>
         </div>

@@ -9,9 +9,9 @@ import {
   getFileName,
   getFileCategory,
   hasFullVirtualTree,
-} from '../config.js?v=20270102_01';
-import { state } from '../state.js?v=20270102_01';
-import { getFolderStats } from '../cache.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
+import { state } from '../state.js?v=20270102_02';
+import { getFolderStats } from '../cache.js?v=20270102_02';
 
 export const TYPE_FILTER_LABELS = {
   all:     '全部文件',
@@ -58,15 +58,28 @@ export function formatFolderMeta(stats) {
   };
 }
 
-export function filterObjectsByQuery(items, rawQuery) {
+export function isNoteMatchedByQuery(noteText, rawQuery) {
+  const note = String(noteText || '').trim().toLowerCase();
+  const q = String(rawQuery || '').trim().toLowerCase();
+  if (!note || !q) return false;
+  const terms = q.split(/\s+/).filter(Boolean);
+  return terms.some(term => note.includes(term));
+}
+
+export function filterObjectsByQuery(items, rawQuery, fileMetaMap = state.fileMeta) {
   const q = String(rawQuery || '').trim().toLowerCase();
   if (!q) return Array.isArray(items) ? items : [];
   const terms = q.split(/\s+/).filter(Boolean);
+  const metaMap = fileMetaMap instanceof Map ? fileMetaMap : null;
   return (Array.isArray(items) ? items : []).filter(item => {
     const key = typeof item === 'string' ? item : (item?.key || '');
     if (!key) return false;
-    const haystack = key.toLowerCase();
-    return terms.every(term => haystack.includes(term));
+    const keyHaystack = key.toLowerCase();
+    const noteRaw = typeof item === 'object' && item && typeof item.note === 'string'
+      ? item.note
+      : (metaMap?.get(key)?.note || '');
+    const noteHaystack = String(noteRaw || '').toLowerCase();
+    return terms.every(term => keyHaystack.includes(term) || (noteHaystack && noteHaystack.includes(term)));
   });
 }
 
@@ -75,6 +88,25 @@ export function getDisplayedItems() {
   const isStarredView = state.typeFilter === 'starred';
   const hasType = !isStarredView && state.typeFilter !== 'all' && Array.isArray(state.allObjects);
   const canGlobalSearch = hasFullVirtualTree(state);
+  const ss = state.serverSearch;
+  const hasAuthoritativeServerSearch = Boolean(
+    query && ss && ss.query === query && ss.type === state.typeFilter && Array.isArray(ss.files)
+  );
+  const searchLoading = Boolean(
+    query && ss && ss.query === query && ss.type === state.typeFilter && ss.loading
+  );
+
+  if (hasAuthoritativeServerSearch) {
+    return {
+      folders: [],
+      files: ss.files,
+      isFiltered: true,
+      searchScope: 'all',
+      searchSource: 'd1',
+      searchTruncated: Boolean(ss.truncated),
+      searchLoading: false,
+    };
+  }
 
   if (isStarredView) {
     const metaMap = state.fileMeta instanceof Map ? state.fileMeta : new Map();
@@ -98,6 +130,9 @@ export function getDisplayedItems() {
       files: starredFiles,
       isFiltered: true,
       searchScope: 'all',
+      searchSource: 'local',
+      searchTruncated: false,
+      searchLoading,
     };
   }
 
@@ -107,6 +142,9 @@ export function getDisplayedItems() {
       files: state.files,
       isFiltered: false,
       searchScope: null,
+      searchSource: null,
+      searchTruncated: false,
+      searchLoading: false,
     };
   }
 
@@ -118,6 +156,9 @@ export function getDisplayedItems() {
       files: matchedFiles,
       isFiltered: true,
       searchScope: 'dir',
+      searchSource: 'local',
+      searchTruncated: false,
+      searchLoading,
     };
   }
 
@@ -133,11 +174,14 @@ export function getDisplayedItems() {
     files: matched,
     isFiltered: true,
     searchScope: query ? 'all' : null,
+    searchSource: query ? 'local' : null,
+    searchTruncated: false,
+    searchLoading,
   };
 }
 
 export function getSortedItems() {
-  const { folders, files, isFiltered, searchScope } = getDisplayedItems();
+  const { folders, files, isFiltered, searchScope, searchSource, searchTruncated, searchLoading } = getDisplayedItems();
   const { sortKey, sortDir } = state;
 
   const sortedFolders = [...folders].sort((a, b) => {
@@ -181,7 +225,7 @@ export function getSortedItems() {
     return 0;
   });
 
-  return { sortedFolders, sortedFiles, isFiltered, searchScope };
+  return { sortedFolders, sortedFiles, isFiltered, searchScope, searchSource, searchTruncated, searchLoading };
 }
 
 export function syncEmptyHintCopy(hintEl, isFiltered) {

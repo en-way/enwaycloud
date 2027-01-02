@@ -9,11 +9,11 @@ import {
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from '../config.js?v=20270102_01';
-import { state, dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20270102_01';
-import { apiFetch, showToast } from '../api.js?v=20270102_01';
-import { dirCache, optimisticMoveItems } from '../cache.js?v=20270102_01';
-import { moveFileMetaEntries } from './workspace.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
+import { state, dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20270102_02';
+import { apiFetch, showToast } from '../api.js?v=20270102_02';
+import { dirCache, optimisticMoveItems } from '../cache.js?v=20270102_02';
+import { moveFileMetaEntries } from './workspace.js?v=20270102_02';
 
 const MOVE_BATCH_SIZE = 6; // 仅用于无 DB 降级模式下的 R2 流式复制上限
 

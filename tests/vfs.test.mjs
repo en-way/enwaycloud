@@ -686,3 +686,408 @@ describe('PR #16 D1 VFS kernel (real SQLite 3 end-to-end)', () => {
     assert.ok(db.sqlite.prepare("SELECT key FROM objects WHERE key = 'console/' AND is_dir = 1").get());
   });
 });
+
+describe('PR #17 SSR folder share, per-share cookie isolation & D1 deep search (real SQLite 3)', () => {
+  function seedVfsTree() {
+    return setupVfsEnv({
+      'docs/readme.txt': { body: 'Root readme content' },
+      'docs/sub/nested.txt': { body: 'Nested secret guide' },
+      'docs/sub/photo.jpg': { body: 'fake-jpg-bytes' },
+      'other/note.md': { body: 'Other folder markdown' },
+      'secret/top.txt': { body: 'Top secret outside share' },
+      'finance/scan_001.pdf': { body: 'pdf-bytes-1' },
+      'finance/invoice_100%_final.pdf': { body: 'pdf-bytes-2' },
+      'finance/invoice_1000_final.pdf': { body: 'pdf-bytes-3' },
+    });
+  }
+
+  it('creates folder share, renders zero-JS SSR directory & subdirs, downloads files, blocks traversal, and enforces maxDownloads', async () => {
+    const { db, env } = seedVfsTree();
+
+    // 1. 创建文件夹分享（限下载 1 次）
+    const createRes = await shareHandler({
+      request: new Request('https://drive.test/api/share', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'docs/', ttlSeconds: 3600, maxDownloads: 1 }),
+      }),
+      env,
+      data: {},
+    });
+    assert.equal(createRes.status, 200);
+    const created = await createRes.json();
+    assert.equal(created.isDir, true);
+    assert.equal(created.maxDownloads, 1);
+    assert.ok(created.size > 0);
+    const token = created.shareUrl.split('/s/')[1];
+    assert.ok(token);
+
+    // 2. GET /api/share 列表应返回 isDir: true
+    const listRes = await shareHandler({
+      request: new Request('https://drive.test/api/share', { method: 'GET' }),
+      env,
+      data: {},
+    });
+    const listJson = await listRes.json();
+    assert.equal(listJson.shares[0].isDir, true);
+    assert.equal(listJson.shares[0].key, 'docs/');
+
+    // 3. GET /s/<token> 返回零 JS SSR 目录页且不泄露兄弟目录 secret/
+    const rootPage = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${token}`, { method: 'GET' }),
+      env,
+      params: { token },
+    });
+    assert.equal(rootPage.status, 200);
+    assert.match(rootPage.headers.get('Content-Security-Policy') || '', /default-src 'none'/);
+    const rootHtml = await rootPage.text();
+    assert.equal(rootHtml.includes('<script'), false);
+    assert.ok(rootHtml.includes('readme.txt'));
+    assert.ok(rootHtml.includes('sub'));
+    assert.equal(rootHtml.includes('secret'), false);
+
+    // 4. HEAD /s/<token> 返回 200 空响应体
+    const headRes = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${token}`, { method: 'HEAD' }),
+      env,
+      params: { token },
+    });
+    assert.equal(headRes.status, 200);
+    assert.equal(await headRes.text(), '');
+
+    // 5. 子目录浏览 ?p=sub/（不消耗下载次数）
+    const subPage = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${token}?p=${encodeURIComponent('sub/')}`, { method: 'GET' }),
+      env,
+      params: { token },
+    });
+    assert.equal(subPage.status, 200);
+    const subHtml = await subPage.text();
+    assert.ok(subHtml.includes('返回上一级'));
+    assert.ok(subHtml.includes('nested.txt'));
+    assert.ok(subHtml.includes('photo.jpg'));
+
+    // 6. 路径穿越拦截（?p= 与 ?dl=）
+    for (const badQuery of [
+      '?p=../secret/',
+      '?p=https://evil.com/',
+      '?dl=../secret/top.txt',
+      '?dl=/etc/passwd',
+      '?dl=sub/',
+    ]) {
+      const badRes = await shareDownloadHandler({
+        request: new Request(`https://drive.test/s/${token}${badQuery}`, { method: 'GET' }),
+        env,
+        params: { token },
+      });
+      assert.equal(badRes.status, 400, `expected 400 for ${badQuery}`);
+    }
+
+    // 7. 下载子目录内文件 ?dl=sub/nested.txt（第 1 次成功并原子消耗 1 次额度）
+    const dl1 = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${token}?dl=${encodeURIComponent('sub/nested.txt')}`, { method: 'GET' }),
+      env,
+      params: { token },
+    });
+    assert.equal(dl1.status, 200);
+    assert.match(dl1.headers.get('Content-Disposition') || '', /^attachment;/);
+    assert.match(dl1.headers.get('Content-Security-Policy') || '', /sandbox/);
+    assert.equal(await dl1.text(), 'Nested secret guide');
+
+    // 8. 第 2 次访问应返回 410（已达下载上限）
+    const dl2 = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${token}?dl=readme.txt`, { method: 'GET' }),
+      env,
+      params: { token },
+    });
+    assert.equal(dl2.status, 410);
+    const row = db.sqlite.prepare('SELECT download_count FROM share_links WHERE id = ?').get(created.id);
+    assert.equal(row.download_count, 1);
+  });
+
+  it('enforces passcode verification with per-share HttpOnly Cookie and rejects cross-share cookie replay', async () => {
+    const { env } = seedVfsTree();
+
+    const [resA, resB] = await Promise.all([
+      shareHandler({
+        request: new Request('https://drive.test/api/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: 'docs/', ttlSeconds: 3600, passcode: 'AB12' }),
+        }),
+        env,
+        data: {},
+      }),
+      shareHandler({
+        request: new Request('https://drive.test/api/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: 'other/', ttlSeconds: 3600, passcode: 'CD34' }),
+        }),
+        env,
+        data: {},
+      }),
+    ]);
+    const tokenA = (await resA.json()).shareUrl.split('/s/')[1];
+    const tokenB = (await resB.json()).shareUrl.split('/s/')[1];
+
+    // 未解锁 GET 返回密码页并保留合法 next
+    const gateRes = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenA}?p=${encodeURIComponent('sub/')}`),
+      env,
+      params: { token: tokenA },
+    });
+    assert.equal(gateRes.status, 200);
+    const gateHtml = await gateRes.text();
+    assert.ok(gateHtml.includes('验证并浏览'));
+    assert.ok(gateHtml.includes('name="next" value="sub/"'));
+
+    // 未解锁 HEAD 返回 401
+    const headLocked = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenA}`, { method: 'HEAD' }),
+      env,
+      params: { token: tokenA },
+    });
+    assert.equal(headLocked.status, 401);
+
+    // 错提取码返回 403
+    const wrongPost = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenA}`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://drive.test',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'passcode=ZZZZ&next=sub%2F',
+      }),
+      env,
+      params: { token: tokenA },
+    });
+    assert.equal(wrongPost.status, 403);
+
+    // 正确提取码签发 Path=/s/<tokenA> 的 HttpOnly Cookie 并 303 重定向
+    const okPost = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenA}`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://drive.test',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'passcode=AB12&next=sub%2F',
+      }),
+      env,
+      params: { token: tokenA },
+    });
+    assert.equal(okPost.status, 303);
+    assert.equal(okPost.headers.get('Location'), `/s/${encodeURIComponent(tokenA)}?p=sub%2F`);
+    const setCookie = okPost.headers.get('Set-Cookie') || '';
+    assert.ok(setCookie.includes(`Path=/s/${encodeURIComponent(tokenA)}`));
+    assert.ok(setCookie.includes('HttpOnly'));
+    assert.ok(setCookie.includes('SameSite=Lax'));
+    assert.ok(setCookie.includes('Secure'));
+    const cookiePair = setCookie.split(';')[0];
+
+    // 恶意外部 next 不会造成开放重定向
+    const evilNextPost = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenA}`, {
+        method: 'POST',
+        headers: {
+          Origin: 'https://drive.test',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'passcode=AB12&next=https%3A%2F%2Fevil.com%2Fphish',
+      }),
+      env,
+      params: { token: tokenA },
+    });
+    assert.equal(evilNextPost.status, 303);
+    assert.equal(evilNextPost.headers.get('Location'), `/s/${encodeURIComponent(tokenA)}`);
+
+    // 携带 Cookie 直接免密浏览与下载
+    const authedSub = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenA}?p=sub%2F`, {
+        headers: { Cookie: cookiePair },
+      }),
+      env,
+      params: { token: tokenA },
+    });
+    assert.equal(authedSub.status, 200);
+    assert.ok((await authedSub.text()).includes('nested.txt'));
+
+    const authedDl = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenA}?dl=readme.txt`, {
+        headers: { Cookie: cookiePair },
+      }),
+      env,
+      params: { token: tokenA },
+    });
+    assert.equal(authedDl.status, 200);
+    assert.equal(await authedDl.text(), 'Root readme content');
+
+    // 跨分享重放攻击：拿分享 A 的 Cookie 访问分享 B 必须被拒绝（返回密码表单页）
+    const replayB = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenB}`, {
+        headers: { Cookie: cookiePair },
+      }),
+      env,
+      params: { token: tokenB },
+    });
+    assert.equal(replayB.status, 200);
+    const replayHtml = await replayB.text();
+    assert.ok(replayHtml.includes('输入提取码'));
+    assert.equal(replayHtml.includes('note.md'), false);
+  });
+
+  it('auto-revokes folder shares on folder move or delete (HTTP 410)', async () => {
+    const { env } = seedVfsTree();
+
+    const [resMove, resDel] = await Promise.all([
+      shareHandler({
+        request: new Request('https://drive.test/api/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: 'docs/', ttlSeconds: 3600 }),
+        }),
+        env,
+        data: {},
+      }),
+      shareHandler({
+        request: new Request('https://drive.test/api/share', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ key: 'other/', ttlSeconds: 3600 }),
+        }),
+        env,
+        data: {},
+      }),
+    ]);
+    const tokenMove = (await resMove.json()).shareUrl.split('/s/')[1];
+    const tokenDel = (await resDel.json()).shareUrl.split('/s/')[1];
+
+    // 移动 docs/ -> archive/docs/
+    const moveRes = await fileHandler({
+      request: new Request('https://drive.test/api/file?action=move', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ from: 'docs/', to: 'archive/docs/', expandFolder: true }] }),
+      }),
+      env,
+      data: {},
+    });
+    assert.equal(moveRes.status, 200);
+
+    const movedAccess = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenMove}`),
+      env,
+      params: { token: tokenMove },
+    });
+    assert.equal(movedAccess.status, 410);
+    assert.ok((await movedAccess.text()).includes('原文件夹已被移动或重命名'));
+
+    // 删除 other/
+    const delRes = await fileHandler({
+      request: new Request('https://drive.test/api/file?action=batchDelete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ keys: ['other/'], expandFolders: true }),
+      }),
+      env,
+      data: {},
+    });
+    assert.equal(delRes.status, 200);
+
+    const delAccess = await shareDownloadHandler({
+      request: new Request(`https://drive.test/s/${tokenDel}`),
+      env,
+      params: { token: tokenDel },
+    });
+    assert.equal(delAccess.status, 410);
+    assert.ok((await delAccess.text()).includes('原文件夹已被删除'));
+  });
+
+  it('supports D1 deep search across filename + file_meta.note with multi-term AND, starred, type, and LIKE escaping', async () => {
+    const { env } = seedVfsTree();
+
+    // 为 scan_001.pdf 和 photo.jpg 写入备注与星标
+    const n1 = await metaHandler({
+      request: new Request('https://drive.test/api/meta?action=note', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'finance/scan_001.pdf', note: '2026 Q4 差旅报销发票' }),
+      }),
+      env,
+      data: {},
+    });
+    assert.equal(n1.status, 200);
+    const s1 = await metaHandler({
+      request: new Request('https://drive.test/api/meta?action=star', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'finance/scan_001.pdf', starred: true }),
+      }),
+      env,
+      data: {},
+    });
+    assert.equal(s1.status, 200);
+    const n2 = await metaHandler({
+      request: new Request('https://drive.test/api/meta?action=note', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'docs/sub/photo.jpg', note: '东京团建报销凭证合影' }),
+      }),
+      env,
+      data: {},
+    });
+    assert.equal(n2.status, 200);
+
+    // 1. 仅按备注词搜索（文件名完全不含“报销”）
+    const noteRes = await filesGetHandler({
+      request: new Request(`https://drive.test/api/files?q=${encodeURIComponent('报销')}`),
+      env,
+      data: {},
+    });
+    assert.equal(noteRes.status, 200);
+    const noteJson = await noteRes.json();
+    assert.deepEqual(noteJson.matchedFields, ['name', 'note']);
+    assert.deepEqual(noteJson.files.map(f => f.key), ['docs/sub/photo.jpg', 'finance/scan_001.pdf']);
+    assert.equal(noteJson.files[0].matchedNote, true);
+    assert.equal(noteJson.files[1].starred, true);
+
+    // 2. 跨字段多词 AND（路径名 scan + 备注 报销）
+    const crossRes = await filesGetHandler({
+      request: new Request(`https://drive.test/api/files?q=${encodeURIComponent('scan 报销')}`),
+      env,
+      data: {},
+    });
+    const crossJson = await crossRes.json();
+    assert.deepEqual(crossJson.files.map(f => f.key), ['finance/scan_001.pdf']);
+
+    // 3. 结合 type=image 过滤
+    const imgRes = await filesGetHandler({
+      request: new Request(`https://drive.test/api/files?q=${encodeURIComponent('报销')}&type=image`),
+      env,
+      data: {},
+    });
+    const imgJson = await imgRes.json();
+    assert.deepEqual(imgJson.files.map(f => f.key), ['docs/sub/photo.jpg']);
+
+    // 4. 结合 starred=1 过滤
+    const starRes = await filesGetHandler({
+      request: new Request(`https://drive.test/api/files?q=${encodeURIComponent('报销')}&starred=1`),
+      env,
+      data: {},
+    });
+    const starJson = await starRes.json();
+    assert.deepEqual(starJson.files.map(f => f.key), ['finance/scan_001.pdf']);
+
+    // 5. LIKE 通配符 % 转义（100% 不能误匹配 1000）
+    const escRes = await filesGetHandler({
+      request: new Request(`https://drive.test/api/files?q=${encodeURIComponent('100%')}`),
+      env,
+      data: {},
+    });
+    const escJson = await escRes.json();
+    assert.deepEqual(escJson.files.map(f => f.key), ['finance/invoice_100%_final.pdf']);
+  });
+});
+

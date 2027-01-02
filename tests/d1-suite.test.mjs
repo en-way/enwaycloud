@@ -191,11 +191,33 @@ function makeFullMemoryD1() {
                 .map(r => ({ ...r })),
             };
           }
-          if (norm.startsWith('SELECT key, size, etag, uploaded_at, is_dir FROM objects WHERE is_dir = 0')) {
+          if (
+            norm.startsWith('SELECT key, size, etag, uploaded_at, is_dir FROM objects WHERE is_dir = 0')
+            || norm.startsWith('SELECT o.key, o.size, o.etag, o.uploaded_at, o.is_dir,')
+          ) {
             const limit = Number(bound[bound.length - 1] || 200);
-            const patterns = bound.slice(0, -1).map(p => String(p).replace(/^%|%$/g, '').replace(/\\([%_\\])/g, '$1').toLowerCase());
+            const termCount = (norm.match(/o\.key LIKE \?/g) || []).length;
+            const patterns = termCount > 0
+              ? Array.from({ length: termCount }, (_, i) =>
+                  String(bound[i * 2] || '').replace(/^%|%$/g, '').replace(/\\([%_\\])/g, '$1').toLowerCase()
+                )
+              : bound.slice(0, -1).map(p => String(p).replace(/^%|%$/g, '').replace(/\\([%_\\])/g, '$1').toLowerCase());
+            const starredOnly = norm.includes('COALESCE(m.starred, 0) = 1');
+            const extMatches = (norm.match(/LOWER\(o\.key\) LIKE \?/g) || []).length;
+            const extSuffixes = extMatches > 0
+              ? bound.slice(termCount * 2, termCount * 2 + extMatches).map(p => String(p).replace(/^%/, '').replace(/\\([%_\\])/g, '$1').toLowerCase())
+              : [];
             const rows = Array.from(objects.values())
-              .filter(r => r.is_dir === 0 && patterns.every(p => r.key.toLowerCase().includes(p)))
+              .map(r => {
+                const m = fileMeta.get(r.key) || { starred: 0, note: '' };
+                return { ...r, starred: m.starred || 0, note: m.note || '' };
+              })
+              .filter(r => {
+                if (r.is_dir !== 0) return false;
+                if (starredOnly && r.starred !== 1) return false;
+                if (extSuffixes.length > 0 && !extSuffixes.some(sfx => r.key.toLowerCase().endsWith(sfx))) return false;
+                return patterns.every(p => r.key.toLowerCase().includes(p) || String(r.note || '').toLowerCase().includes(p));
+              })
               .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
               .slice(0, limit);
             return { results: rows };

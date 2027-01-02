@@ -68,6 +68,7 @@ export {
   moveIndexedObjects,
   queryAllIndexedObjects,
   queryIndexedDir,
+  normalizeSearchTypeFilter,
   searchIndexedObjects,
 } from './_d1/objects.js';
 

@@ -4,21 +4,23 @@
  */
 
 import {
+  API,
   formatSize,
   getFileName,
   getFileCategory,
   escapeHtml,
   renderSvgIcon,
   hasFullVirtualTree,
-} from './config.js?v=20270102_01';
+} from './config.js?v=20270102_02';
 import {
   state,
   dom,
   syncBodyScrollLock,
   activateFocusTrap,
   deactivateFocusTrap,
-} from './state.js?v=20270102_01';
-import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20270102_01';
+} from './state.js?v=20270102_02';
+import { apiFetch } from './api.js?v=20270102_02';
+import { dirCache, updateStorageUI, getFolderStats } from './cache.js?v=20270102_02';
 import {
   TYPE_FILTER_LABELS,
   SORT_LABELS,
@@ -26,9 +28,9 @@ import {
   filterObjectsByQuery,
   getDisplayedItems,
   getSortedItems,
-} from './ui/filter.js?v=20270102_01';
-import { renderListView } from './ui/list-view.js?v=20270102_01';
-import { renderGridView } from './ui/grid-view.js?v=20270102_01';
+} from './ui/filter.js?v=20270102_02';
+import { renderListView } from './ui/list-view.js?v=20270102_02';
+import { renderGridView } from './ui/grid-view.js?v=20270102_02';
 
 export { formatFolderMeta, filterObjectsByQuery };
 
@@ -216,6 +218,117 @@ document.addEventListener('click', e => {
   }
 });
 
+let searchDebounceTimer = null;
+let serverSearchDebounceTimer = null;
+let serverSearchAbortController = null;
+let serverSearchSeq = 0;
+
+function resetServerSearchState() {
+  if (serverSearchDebounceTimer) {
+    clearTimeout(serverSearchDebounceTimer);
+    serverSearchDebounceTimer = null;
+  }
+  if (serverSearchAbortController) {
+    try { serverSearchAbortController.abort(); } catch (_) {}
+    serverSearchAbortController = null;
+  }
+  serverSearchSeq++;
+  state.serverSearch = { query: '', type: 'all', loading: false, files: null, truncated: false, source: null };
+}
+
+export async function triggerServerSearch(rawQuery, typeFilter = state.typeFilter) {
+  const trimmed = String(rawQuery || '').trim();
+  if (!trimmed) {
+    resetServerSearchState();
+    return null;
+  }
+  if (typeof fetch !== 'function') return null;
+
+  if (serverSearchAbortController) {
+    try { serverSearchAbortController.abort(); } catch (_) {}
+  }
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  serverSearchAbortController = controller;
+  const seq = ++serverSearchSeq;
+  const reqEpoch = state.authEpoch;
+
+  state.serverSearch = {
+    query: trimmed,
+    type: typeFilter,
+    loading: true,
+    files: null,
+    truncated: false,
+    source: null,
+  };
+
+  const params = new URLSearchParams({ q: trimmed });
+  if (typeFilter === 'starred') {
+    params.set('starred', '1');
+  } else if (typeFilter && typeFilter !== 'all') {
+    params.set('type', typeFilter);
+  }
+
+  try {
+    const res = await apiFetch(`${API.files}?${params.toString()}`, {
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (seq !== serverSearchSeq || reqEpoch !== state.authEpoch || dom.app?.hidden || controller?.signal?.aborted) {
+      return null;
+    }
+    if (!res.ok) {
+      // 无 DB 降级（503）或临时错误时静默回退到本地检索，不打断输入
+      state.serverSearch = { query: trimmed, type: typeFilter, loading: false, files: null, truncated: false, source: null };
+      renderFileList();
+      return null;
+    }
+    const data = await res.json().catch(() => null);
+    if (
+      !data
+      || !Array.isArray(data.files)
+      || seq !== serverSearchSeq
+      || reqEpoch !== state.authEpoch
+      || dom.app?.hidden
+      || controller?.signal?.aborted
+    ) {
+      return null;
+    }
+    if (state.fileMeta instanceof Map) {
+      for (const f of data.files) {
+        if (!f?.key) continue;
+        if (f.starred || f.note) {
+          const prev = state.fileMeta.get(f.key);
+          state.fileMeta.set(f.key, {
+            starred: Boolean(f.starred),
+            note: String(f.note || ''),
+            updatedAt: prev?.updatedAt || f.uploaded || null,
+          });
+        }
+      }
+    }
+    state.serverSearch = {
+      query: trimmed,
+      type: typeFilter,
+      loading: false,
+      files: data.files,
+      truncated: Boolean(data.truncated),
+      source: data.source || 'd1',
+    };
+    renderFileList();
+    return data;
+  } catch (err) {
+    if (err?.name === 'AbortError' || seq !== serverSearchSeq || reqEpoch !== state.authEpoch) {
+      return null;
+    }
+    state.serverSearch = { query: trimmed, type: typeFilter, loading: false, files: null, truncated: false, source: null };
+    renderFileList();
+    return null;
+  } finally {
+    if (serverSearchAbortController === controller) {
+      serverSearchAbortController = null;
+    }
+  }
+}
+
 export function setTypeFilter(type) {
   if (!TYPE_FILTER_LABELS[type]) type = 'all';
   if (type !== 'all' && type !== 'starred' && !state.isVirtualTree) return;
@@ -223,6 +336,13 @@ export function setTypeFilter(type) {
   state.selectedKeys.clear();
   updateSelectionUI();
   closeDrawer();
+  const activeQuery = (state.searchQuery || '').trim();
+  if (activeQuery) {
+    resetServerSearchState();
+    renderFileList();
+    triggerServerSearch(activeQuery, state.typeFilter);
+    return;
+  }
   renderFileList();
 }
 
@@ -231,8 +351,6 @@ dom.typeNav?.addEventListener('click', e => {
   if (!btn || btn.disabled) return;
   setTypeFilter(btn.dataset.type);
 });
-
-let searchDebounceTimer = null;
 
 export function setSearchQuery(query, { immediate = false } = {}) {
   const next = String(query || '');
@@ -247,18 +365,30 @@ export function setSearchQuery(query, { immediate = false } = {}) {
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = null;
   }
+  resetServerSearchState();
+
+  const trimmed = next.trim();
   const apply = () => {
     state.selectedKeys.clear();
     updateSelectionUI();
     renderFileList();
   };
-  if (immediate || !next.trim()) {
+  if (!trimmed) {
     apply();
+    return;
+  }
+  if (immediate) {
+    apply();
+    triggerServerSearch(trimmed, state.typeFilter);
   } else {
     searchDebounceTimer = setTimeout(() => {
       searchDebounceTimer = null;
       apply();
     }, 100);
+    serverSearchDebounceTimer = setTimeout(() => {
+      serverSearchDebounceTimer = null;
+      triggerServerSearch(trimmed, state.typeFilter);
+    }, 220);
   }
 }
 
@@ -276,17 +406,24 @@ export function clearSearchState() {
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = null;
   }
+  resetServerSearchState();
   state.searchQuery = '';
   if (dom.searchInput) dom.searchInput.value = '';
   if (dom.btnClearSearch) dom.btnClearSearch.hidden = true;
 }
 
 dom.btnClearFilter?.addEventListener('click', () => {
-  if (state.searchQuery.trim() || searchDebounceTimer) {
+  if (state.searchQuery.trim() || searchDebounceTimer || serverSearchDebounceTimer) {
     clearSearchState();
   }
   setTypeFilter('all');
 });
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('auth:logout', () => {
+    resetServerSearchState();
+  });
+}
 
 // ─── 侧边栏虚拟目录树 ──────────────────────────────────────────────────────────
 export function expandAncestors(prefix) {
@@ -605,7 +742,7 @@ document.querySelectorAll?.('[data-empty-retry]')?.forEach(btn => {
 let lastStaggerKey = '';
 
 export function renderFileList() {
-  const { sortedFolders, sortedFiles, isFiltered, searchScope } = getSortedItems();
+  const { sortedFolders, sortedFiles, isFiltered, searchScope, searchSource, searchTruncated, searchLoading } = getSortedItems();
   const totalCount = sortedFolders.length + sortedFiles.length;
   const query = (state.searchQuery || '').trim();
 
@@ -629,9 +766,16 @@ export function renderFileList() {
     if (isFiltered) {
       const label = TYPE_FILTER_LABELS[state.typeFilter] || '';
       if (query) {
-        const scopeLabel = searchScope === 'dir' ? '当前目录搜索' : '全盘搜索';
         const typePart = state.typeFilter !== 'all' ? `（分类：${label}）` : '';
-        dom.filterBannerText.textContent = `正在${scopeLabel}「${query}」${typePart} · 命中 ${totalCount} 项`;
+        const truncPart = searchTruncated ? '（仅显示前 200 项）' : '';
+        if (searchSource === 'd1') {
+          dom.filterBannerText.textContent = `D1 全盘深度搜索「${query}」（文件名 + 备注）${typePart} · 命中 ${totalCount} 项${truncPart}`;
+        } else if (searchLoading) {
+          dom.filterBannerText.textContent = `正在全盘深度搜索「${query}」${typePart}...`;
+        } else {
+          const scopeLabel = searchScope === 'dir' ? '当前目录搜索' : '全盘搜索';
+          dom.filterBannerText.textContent = `正在${scopeLabel}「${query}」${typePart} · 命中 ${totalCount} 项`;
+        }
       } else {
         dom.filterBannerText.textContent = `正在全盘筛选「${label}」· 共 ${sortedFiles.length} 个文件`;
       }

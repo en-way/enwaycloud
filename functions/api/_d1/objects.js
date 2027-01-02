@@ -336,25 +336,77 @@ export async function queryIndexedDir(db, prefix = '', limit = 1000) {
   };
 }
 
-export async function searchIndexedObjects(db, query, limit = 200) {
+const SEARCH_TYPE_EXTS = {
+  image: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'svg', 'svgz', 'bmp', 'ico', 'tiff', 'avif', 'heic', 'heif'],
+  video: ['mp4', 'webm', 'mov', 'avi', 'mkv', 'flv'],
+  doc: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md', 'log', 'csv', 'yaml', 'yml', 'ini', 'conf'],
+  archive: ['zip', 'tar', 'gz', '7z', 'rar', 'bz2'],
+};
+
+export function normalizeSearchTypeFilter(rawType) {
+  const t = String(rawType || 'all').trim().toLowerCase();
+  if (t === 'starred' || Object.prototype.hasOwnProperty.call(SEARCH_TYPE_EXTS, t)) return t;
+  return 'all';
+}
+
+export async function searchIndexedObjects(db, query, options = {}) {
+  const opts = typeof options === 'number' ? { limit: options } : (options || {});
   const terms = String(query || '').trim().split(/\s+/).filter(Boolean).slice(0, 6);
   if (terms.length === 0) return { files: [], truncated: false };
-  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 200));
-  const whereClauses = terms.map(() => "key LIKE ? ESCAPE '\\'").join(' AND ');
-  const params = terms.map(t => `%${escapeSqlLike(t)}%`);
+  const safeLimit = Math.max(1, Math.min(500, Number(opts.limit) || 200));
+  const starredOnly = Boolean(opts.starredOnly);
+  const typeFilter = normalizeSearchTypeFilter(opts.type);
+  const typeExts = typeFilter !== 'all' && typeFilter !== 'starred' ? SEARCH_TYPE_EXTS[typeFilter] : null;
+
+  const whereParts = ['o.is_dir = 0'];
+  const params = [];
+
+  for (const term of terms) {
+    const pattern = `%${escapeSqlLike(term)}%`;
+    whereParts.push("(o.key LIKE ? ESCAPE '\\' OR COALESCE(m.note, '') LIKE ? ESCAPE '\\')");
+    params.push(pattern, pattern);
+  }
+  if (starredOnly || typeFilter === 'starred') {
+    whereParts.push('COALESCE(m.starred, 0) = 1');
+  }
+  if (typeExts && typeExts.length > 0) {
+    const extClauses = typeExts.map(() => "LOWER(o.key) LIKE ? ESCAPE '\\'").join(' OR ');
+    whereParts.push(`(${extClauses})`);
+    for (const ext of typeExts) {
+      params.push(`%.${escapeSqlLike(ext)}`);
+    }
+  }
+
   const res = await db.prepare(
-    `SELECT key, size, etag, uploaded_at, is_dir FROM objects WHERE is_dir = 0 AND ${whereClauses} ORDER BY key ASC LIMIT ?`
+    `SELECT o.key, o.size, o.etag, o.uploaded_at, o.is_dir,
+            COALESCE(m.starred, 0) AS starred,
+            COALESCE(m.note, '') AS note
+     FROM objects o
+     LEFT JOIN file_meta m ON m.key = o.key
+     WHERE ${whereParts.join(' AND ')}
+     ORDER BY o.key ASC
+     LIMIT ?`
   ).bind(...params, safeLimit + 1).all();
+
   const raw = Array.isArray(res?.results) ? res.results : [];
   const truncated = raw.length > safeLimit;
   const sliced = truncated ? raw.slice(0, safeLimit) : raw;
+  const lowerTerms = terms.map(t => t.toLowerCase());
   return {
-    files: sliced.map(r => ({
-      key: r.key,
-      size: Number(r.size || 0),
-      uploaded: r.uploaded_at || null,
-      etag: r.etag || null,
-    })),
+    files: sliced.map(r => {
+      const note = String(r.note || '');
+      const lowerNote = note.toLowerCase();
+      const matchedNote = Boolean(note && lowerTerms.some(t => lowerNote.includes(t)));
+      return {
+        key: r.key,
+        size: Number(r.size || 0),
+        uploaded: r.uploaded_at || null,
+        etag: r.etag || null,
+        starred: Number(r.starred || 0) === 1,
+        note,
+        matchedNote,
+      };
+    }),
     truncated,
   };
 }

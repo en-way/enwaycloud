@@ -3,17 +3,17 @@
  * 单文件 D1 托管 HMAC v2 下载直链生成弹窗控制（支持有效期、下载次数限制与可选提取码）
  */
 
-import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20270102_01';
-import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20270102_01';
-import { apiFetch, showToast } from '../api.js?v=20270102_01';
+import { API, formatSize, getFileName, getFileType, renderFileBadge } from '../config.js?v=20270102_02';
+import { dom, openOverlayModal, closeOverlayModal } from '../state.js?v=20270102_02';
+import { apiFetch, showToast } from '../api.js?v=20270102_02';
 import {
   validateSameOriginShareUrl,
   copyShareText,
   formatShareTimeLocal,
   adjustShareActiveBadge,
   openShareManagerModal,
-} from './share-manager.js?v=20270102_01';
-import { getShareDefaults } from './settings.js?v=20270102_01';
+} from './share-manager.js?v=20270102_02';
+import { getShareDefaults } from './settings.js?v=20270102_02';
 
 export const SHARE_TTL_PRESETS = [
   { seconds: 3600, label: '1 小时' },
@@ -65,10 +65,16 @@ function clearShareOutputFields(placeholderText = '暂未生成') {
   }
 }
 
+function isActiveShareFolder(file = activeShareFile) {
+  return Boolean(file && (file.isDir || String(file.key || '').endsWith('/')));
+}
+
 function setShareBusy(busy) {
   if (dom.shareStatus) {
     dom.shareStatus.hidden = !busy;
-    dom.shareStatus.textContent = busy ? '正在生成下载链接...' : '';
+    dom.shareStatus.textContent = busy
+      ? (isActiveShareFolder() ? '正在生成文件夹分享链接...' : '正在生成下载链接...')
+      : '';
   }
   if (dom.shareResults) {
     dom.shareResults.classList.toggle('is-loading', busy);
@@ -137,7 +143,7 @@ async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDow
 
     const safeShareUrl = validateSameOriginShareUrl(data.shareUrl);
     if (!safeShareUrl) {
-      throw new Error('服务端返回了无效的下载链接格式');
+      throw new Error('服务端返回了无效的分享链接格式');
     }
 
     if (!dom.shareUrlInput) {
@@ -151,7 +157,9 @@ async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDow
       dom.shareOpenLink.hidden = false;
     }
     if (dom.shareExpiryText) {
-      const parts = [`有效期至 ${formatShareTimeLocal(data.expiresAt)}`];
+      const parts = [];
+      if (data.isDir || isActiveShareFolder(file)) parts.push('只读文件夹');
+      parts.push(`有效期至 ${formatShareTimeLocal(data.expiresAt)}`);
       if (data.maxDownloads) parts.push(`限下载 ${data.maxDownloads} 次`);
       if (data.hasPasscode) parts.push('需提取码');
       dom.shareExpiryText.textContent = parts.join(' · ');
@@ -162,7 +170,7 @@ async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDow
     if (seq !== shareRequestSeq || err?.name === 'AbortError') return;
     clearShareOutputFields('暂未生成');
     if (dom.shareError) {
-      dom.shareError.textContent = err?.message || '生成下载链接失败，请重试';
+      dom.shareError.textContent = err?.message || '生成分享链接失败，请重试';
       dom.shareError.hidden = false;
     }
   } finally {
@@ -176,11 +184,12 @@ async function generateShareLink(file, ttlSeconds, maxDownloads = selectedMaxDow
 }
 
 export function openShareModal(file) {
-  if (!file || !file.key || file.key.endsWith('/')) {
-    showToast('暂仅支持单个文件分享', 'warning');
+  if (!file || !file.key) {
+    showToast('无效的分享目标', 'warning');
     return;
   }
-  activeShareFile = file;
+  const isDir = Boolean(file.isDir || String(file.key).endsWith('/'));
+  activeShareFile = { ...file, isDir };
   const defaults = getShareDefaults();
   selectedTtl = defaults.ttlSeconds || DEFAULT_SHARE_TTL;
   selectedMaxDownloads = defaults.maxDownloads ?? null;
@@ -188,16 +197,18 @@ export function openShareModal(file) {
     dom.sharePasscodeInput.value = '';
   }
 
-  const fileName = getFileName(file.key);
+  const displayName = isDir ? getFileName(String(file.key).slice(0, -1)) : getFileName(file.key);
   if (dom.shareFileIcon) {
-    dom.shareFileIcon.innerHTML = renderFileBadge(getFileType(file.key), 'sm');
+    dom.shareFileIcon.innerHTML = renderFileBadge(isDir ? 'folder' : getFileType(file.key), 'sm');
   }
   if (dom.shareFileName) {
-    dom.shareFileName.textContent = fileName;
-    dom.shareFileName.title = fileName;
+    dom.shareFileName.textContent = displayName;
+    dom.shareFileName.title = displayName;
   }
   if (dom.shareFileMeta) {
-    dom.shareFileMeta.textContent = formatSize(file.size);
+    dom.shareFileMeta.textContent = isDir
+      ? (Number(file.size || 0) > 0 ? `只读文件夹分享 · 约 ${formatSize(file.size)}` : '只读文件夹分享')
+      : formatSize(file.size);
   }
   setShareDirty(false);
   clearShareOutputFields('生成中...');
@@ -206,7 +217,7 @@ export function openShareModal(file) {
   syncTtlButtons();
   syncMaxDownloadsButtons();
   openOverlayModal(dom.shareModal);
-  generateShareLink(file, selectedTtl, selectedMaxDownloads);
+  generateShareLink(activeShareFile, selectedTtl, selectedMaxDownloads);
 }
 
 export function closeShareModal() {
@@ -257,8 +268,10 @@ dom.btnRegenerateShare?.addEventListener('click', () => {
 dom.btnCopyShareUrl?.addEventListener('click', () => {
   const url = dom.shareUrlInput?.value || '';
   const code = lastGeneratedPasscode;
-  const payload = code ? `下载链接：${url}\n提取码：${code}` : url;
-  copyShareText(payload, code ? '已复制链接与提取码' : '已复制下载链接', dom.shareUrlInput);
+  const isDir = isActiveShareFolder();
+  const label = isDir ? '文件夹分享链接' : '下载链接';
+  const payload = code ? `${label}：${url}\n提取码：${code}` : url;
+  copyShareText(payload, code ? '已复制链接与提取码' : `已复制${label}`, dom.shareUrlInput);
 });
 
 dom.btnOpenShareManagerFromModal?.addEventListener('click', () => {

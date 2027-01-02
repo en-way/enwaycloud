@@ -10,14 +10,14 @@ import {
   getFileType,
   renderFileBadge,
   escapeHtml,
-} from '../config.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
-} from '../state.js?v=20270102_01';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_01';
+} from '../state.js?v=20270102_02';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_02';
 
 let shareManagerHandlers = {
   onBeforeOpen: () => {},
@@ -116,9 +116,10 @@ export function formatShareTimeLocal(isoStr) {
   });
 }
 
-function getShareDirPath(key) {
-  const idx = String(key || '').lastIndexOf('/');
-  return idx > 0 ? key.slice(0, idx + 1) : '';
+function getShareDirPath(key, isDir = false) {
+  const normalized = isDir && String(key || '').endsWith('/') ? String(key).slice(0, -1) : String(key || '');
+  const idx = normalized.lastIndexOf('/');
+  return idx > 0 ? normalized.slice(0, idx + 1) : '';
 }
 
 function getStatusMeta(status) {
@@ -168,8 +169,9 @@ function syncManagerSummary() {
 }
 
 export function buildShareManagerRowHtml(item) {
-  const fileName = getFileName(item.key);
-  const dirPath = getShareDirPath(item.key);
+  const isDir = Boolean(item.isDir || String(item.key || '').endsWith('/'));
+  const fileName = isDir ? getFileName(String(item.key).slice(0, -1)) : getFileName(item.key);
+  const dirPath = getShareDirPath(item.key, isDir);
   const statusMeta = getStatusMeta(item.status);
   const isActive = item.status === 'active';
   const safeUrl = isActive ? validateSameOriginShareUrl(item.shareUrl) : '';
@@ -185,10 +187,11 @@ export function buildShareManagerRowHtml(item) {
   return `
     <article class="share-manager-item ${statusMeta.className}" data-share-id="${escapeHtml(item.id)}">
       <div class="share-manager-item-main">
-        <div class="share-manager-file-icon">${renderFileBadge(getFileType(item.key), 'sm')}</div>
+        <div class="share-manager-file-icon">${renderFileBadge(isDir ? 'folder' : getFileType(item.key), 'sm')}</div>
         <div class="share-manager-item-info">
           <div class="share-manager-item-title-row">
             <span class="share-manager-file-name" title="${escapeHtml(item.key)}">${escapeHtml(fileName)}</span>
+            ${isDir ? '<span class="share-dir-pill" title="只读文件夹分享">📁 文件夹</span>' : ''}
             <span class="share-status-badge ${statusMeta.className}">${escapeHtml(statusMeta.label)}</span>
             ${item.hasPasscode ? '<span class="share-lock-pill" title="已设置提取码">🔒 提取码</span>' : ''}
           </div>
@@ -223,7 +226,7 @@ function renderShareManagerList() {
     dom.shareManagerList.innerHTML =
       `<div class="share-manager-empty">
         <p class="share-manager-empty-title">暂无分享链接</p>
-        <p class="share-manager-empty-sub">在任意文件菜单中选择「分享下载链接」即可生成</p>
+        <p class="share-manager-empty-sub">在任意文件或文件夹菜单中选择「分享」即可生成</p>
       </div>`;
     return;
   }
@@ -299,11 +302,12 @@ async function handleRevokeShare(id) {
   if (revokingShareIds.has(id)) return;
   const item = shareItems.find(s => s.id === id);
   if (!item || item.status === 'revoked') return;
-  const fileName = getFileName(item.key);
+  const isDir = Boolean(item.isDir || String(item.key || '').endsWith('/'));
+  const fileName = isDir ? getFileName(String(item.key).slice(0, -1)) : getFileName(item.key);
   const reqEpoch = state.authEpoch;
   const confirmed = await showConfirm(
     '撤销分享链接？',
-    `撤销后「${fileName}」的该分享链接将立即失效（HTTP 410），不会影响云盘中的原文件。`,
+    `撤销后「${fileName}」的该分享链接将立即失效（HTTP 410），不会影响云盘中的原${isDir ? '文件夹' : '文件'}。`,
     { okText: '确认撤销', variant: 'danger' }
   );
   if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden || revokingShareIds.has(id)) return;

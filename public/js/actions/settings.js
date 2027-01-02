@@ -7,15 +7,15 @@ import {
   API,
   formatSize,
   escapeHtml,
-} from '../config.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
   isModalVisible,
-} from '../state.js?v=20270102_01';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_01';
+} from '../state.js?v=20270102_02';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_02';
 import {
   loadAuditLogs,
   cancelAuditRequests,
@@ -25,7 +25,7 @@ import {
   runVfsHealthScan,
   runVfsCleanupOrphans,
   runVfsAdoptLegacy,
-} from './workspace.js?v=20270102_01';
+} from './workspace.js?v=20270102_02';
 
 export const SHARE_DEFAULTS_STORAGE_KEY = 'enwaycloud_share_defaults_v1';
 const ALLOWED_SHARE_TTLS = new Set([3600, 86400, 604800, 2592000]);
