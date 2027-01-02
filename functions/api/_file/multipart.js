@@ -1,6 +1,6 @@
 /**
  * functions/api/_file/multipart.js
- * R2 Multipart 分块上传生命周期处理器
+ * R2 Multipart 分块上传生命周期处理器（VFS 模式下落盘至唯一物理 Blob 并通过 multipart_uploads 映射）
  */
 
 import { validateAndNormalizeKey, jsonResponse, logStructured, readTextWithLimit } from '../_utils.js';
@@ -13,6 +13,14 @@ import {
   purgeEdgeCache,
 } from './common.js';
 import {
+  DEDUP_MAX_BYTES,
+  SHA256_HEX_RE,
+  generatePhysicalBlobKey,
+  isVfsReady,
+  vfsRegisterMultipart,
+  vfsLookupMultipart,
+  vfsDeleteMultipart,
+  vfsCommitFile,
   upsertIndexedObject,
   revokeSharesByKeys,
   recordAuditLog,
@@ -20,9 +28,26 @@ import {
   runD1SideEffect,
 } from '../_d1.js';
 
+async function deletePhysicalBlobsSafely(bucket, r2Keys, requestId, label) {
+  if (!bucket || !Array.isArray(r2Keys) || r2Keys.length === 0) return;
+  const unique = Array.from(new Set(r2Keys.filter(Boolean)));
+  for (let i = 0; i < unique.length; i += 1000) {
+    const chunk = unique.slice(i, i + 1000);
+    try {
+      await bucket.delete(chunk.length === 1 ? chunk[0] : chunk);
+    } catch (err) {
+      logStructured('warn', 'vfs.r2_gc_delete_failed', {
+        requestId,
+        label,
+        count: chunk.length,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+}
+
 /**
  * POST /api/file?key=xxx&action=createMultipart
- * 创建 Multipart Upload，返回 uploadId（服务端基于扩展名白名单推断 Content-Type）
  */
 export async function handleCreateMultipart(request, env, context) {
   const requestId = getRequestId(context);
@@ -35,10 +60,20 @@ export async function handleCreateMultipart(request, env, context) {
 
   try {
     const contentType = inferContentType(key);
+    const vfsActive = Boolean(env.DB && await isVfsReady(env.DB));
+    const physicalKey = vfsActive ? generatePhysicalBlobKey(null) : key;
 
-    const multipartUpload = await env.R2_BUCKET.createMultipartUpload(key, {
+    const multipartUpload = await env.R2_BUCKET.createMultipartUpload(physicalKey, {
       httpMetadata: { contentType },
     });
+
+    if (vfsActive) {
+      await vfsRegisterMultipart(env.DB, {
+        uploadId: multipartUpload.uploadId,
+        r2Key: physicalKey,
+        logicalKey: key,
+      });
+    }
 
     return jsonResponse({
       success: true,
@@ -57,7 +92,6 @@ export async function handleCreateMultipart(request, env, context) {
 
 /**
  * PUT /api/file?key=xxx&action=uploadPart&uploadId=xxx&partNumber=N
- * 上传单个分块
  */
 export async function handleUploadPart(request, env, context) {
   const requestId = getRequestId(context);
@@ -81,7 +115,15 @@ export async function handleUploadPart(request, env, context) {
   }
 
   try {
-    const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(key, uploadId);
+    let physicalKey = key;
+    if (env.DB && await isVfsReady(env.DB)) {
+      const mapped = await vfsLookupMultipart(env.DB, uploadId, key);
+      if (mapped?.r2Key) {
+        physicalKey = mapped.r2Key;
+      }
+    }
+
+    const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(physicalKey, uploadId);
     const uploadedPart = await multipartUpload.uploadPart(partNumber, request.body);
 
     return jsonResponse({
@@ -106,8 +148,7 @@ export async function handleUploadPart(request, env, context) {
 
 /**
  * POST /api/file?key=xxx&action=completeMultipart
- * 完成分块上传，合并所有分块
- * Body: { uploadId: string, parts: [{partNumber: number, etag: string}] }
+ * Body: { uploadId: string, parts: [{partNumber: number, etag: string}], sha256?: string }
  */
 export async function handleCompleteMultipart(request, env, context) {
   const requestId = getRequestId(context);
@@ -142,7 +183,7 @@ export async function handleCompleteMultipart(request, env, context) {
     return jsonResponse({ error: '请求体必须为 JSON 对象' }, 400);
   }
 
-  const { uploadId, parts } = body;
+  const { uploadId, parts, sha256: rawSha256 } = body;
   const seenParts = new Set();
   const normalizedParts = [];
   const validParts = Array.isArray(parts) && parts.length > 0 && parts.length <= 10000 && parts.every(p => {
@@ -167,11 +208,58 @@ export async function handleCompleteMultipart(request, env, context) {
   }
 
   normalizedParts.sort((a, b) => a.partNumber - b.partNumber);
+  const cleanUploadId = uploadId.trim();
+  const cleanSha = typeof rawSha256 === 'string' && SHA256_HEX_RE.test(rawSha256.trim().toLowerCase())
+    ? rawSha256.trim().toLowerCase()
+    : null;
 
   try {
-    const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(key, uploadId.trim());
+    const vfsActive = Boolean(env.DB && await isVfsReady(env.DB));
+    let physicalKey = key;
+    let hasMappedSession = false;
+    if (vfsActive) {
+      const mapped = await vfsLookupMultipart(env.DB, cleanUploadId, key);
+      if (mapped?.r2Key) {
+        physicalKey = mapped.r2Key;
+        hasMappedSession = true;
+      }
+    }
+
+    const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(physicalKey, cleanUploadId);
     const object = await multipartUpload.complete(normalizedParts);
     purgeEdgeCache(context, request.url, key);
+
+    if (vfsActive) {
+      const size = Number(object?.size ?? 0);
+      const commit = await vfsCommitFile(env.DB, {
+        key,
+        r2Key: physicalKey,
+        sha256: size <= DEDUP_MAX_BYTES ? cleanSha : null,
+        size,
+        etag: object?.etag || null,
+        contentType: inferContentType(key),
+        uploadedAt: object?.uploaded || new Date(),
+      });
+      if (hasMappedSession) {
+        await vfsDeleteMultipart(env.DB, cleanUploadId).catch(() => {});
+      }
+      if (commit.gcR2Keys?.length > 0) {
+        await deletePhysicalBlobsSafely(env.R2_BUCKET, commit.gcR2Keys, requestId, 'multipart.gc');
+      }
+      recordAuditLog(context, env, request, {
+        action: 'file.upload',
+        targetKey: key,
+        detail: `分片合并完成（${size} B${commit.deduped ? ' · 去重复用' : ''}）`,
+      });
+      return jsonResponse({
+        success: true,
+        key,
+        etag: commit.etag || object.etag,
+        deduped: commit.deduped,
+        message: '分块上传完成',
+      });
+    }
+
     if (env.DB) {
       const size = Number(object?.size ?? 0);
       await Promise.all([
@@ -202,6 +290,9 @@ export async function handleCompleteMultipart(request, env, context) {
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
+    if (err && err.status === 409) {
+      return jsonResponse({ error: err.message || '目标路径冲突' }, 409);
+    }
     logStructured('error', 'file.complete_multipart_failed', {
       requestId,
       key,
@@ -216,7 +307,6 @@ export async function handleCompleteMultipart(request, env, context) {
 
 /**
  * DELETE /api/file?key=xxx&action=abortMultipart&uploadId=xxx
- * 中止分块上传
  */
 export async function handleAbortMultipart(request, env, context) {
   const requestId = getRequestId(context);
@@ -230,12 +320,25 @@ export async function handleAbortMultipart(request, env, context) {
   const key = keyCheck.key;
 
   try {
-    const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(key, uploadId);
+    const vfsActive = Boolean(env.DB && await isVfsReady(env.DB));
+    let physicalKey = key;
+    if (vfsActive) {
+      const mapped = await vfsLookupMultipart(env.DB, uploadId, key);
+      if (mapped?.r2Key) {
+        physicalKey = mapped.r2Key;
+      }
+    }
+
+    const multipartUpload = env.R2_BUCKET.resumeMultipartUpload(physicalKey, uploadId);
     await multipartUpload.abort();
+    if (vfsActive) {
+      await vfsDeleteMultipart(env.DB, uploadId).catch(() => {});
+    }
     return jsonResponse({ success: true, message: '分块上传已中止' });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (/NoSuchUpload|not found|expired/i.test(message)) {
+      if (env.DB) await vfsDeleteMultipart(env.DB, uploadId).catch(() => {});
       return jsonResponse({ error: '分块上传会话已不存在或已过期', code: 'NO_SUCH_UPLOAD' }, 404);
     }
     logStructured('error', 'file.abort_multipart_failed', {

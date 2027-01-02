@@ -1,6 +1,8 @@
 /**
  * functions/api/_file/batch.js
- * 删除、批量原子删除与并发移动/重命名处理器
+ * 删除、批量原子删除与移动/重命名处理器
+ * - VFS 模式：毫秒级 D1 事务移动/重命名整目录（0 R2 复制）+ 原子引用计数物理回收（无回收站）
+ * - 降级模式（无 DB）：保留原有 R2 流式复制与批量删除逻辑
  */
 
 import { validateAndNormalizeKey, jsonResponse, logStructured, readTextWithLimit } from '../_utils.js';
@@ -14,6 +16,10 @@ import {
   listAllUnderPrefix,
 } from './common.js';
 import {
+  isVfsReady,
+  vfsIsDirEmpty,
+  vfsDeleteNodes,
+  vfsMoveNodes,
   deleteIndexedObjects,
   moveIndexedObjects,
   deleteFileMeta,
@@ -24,7 +30,25 @@ import {
   runD1SideEffect,
 } from '../_d1.js';
 
-const MAX_EXPANDED_MOVE_ITEMS = 6; // 与前端 MOVE_BATCH_SIZE 对齐，防止 expandFolder 在 Workers Free 上突破 50 子请求上限
+const MAX_EXPANDED_MOVE_ITEMS = 6; // 仅用于无 DB 降级模式下的 R2 流式复制上限
+
+async function deletePhysicalBlobsSafely(bucket, r2Keys, requestId, label) {
+  if (!bucket || !Array.isArray(r2Keys) || r2Keys.length === 0) return;
+  const unique = Array.from(new Set(r2Keys.filter(Boolean)));
+  for (let i = 0; i < unique.length; i += 1000) {
+    const chunk = unique.slice(i, i + 1000);
+    try {
+      await bucket.delete(chunk.length === 1 ? chunk[0] : chunk);
+    } catch (err) {
+      logStructured('warn', 'vfs.r2_gc_delete_failed', {
+        requestId,
+        label,
+        count: chunk.length,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+}
 
 /**
  * DELETE /api/file?key=xxx
@@ -40,7 +64,23 @@ export async function handleDelete(request, env, context) {
   const key = keyCheck.key;
 
   try {
-    // 检查是否为文件夹（以 / 结尾），若是则先验证是否为空
+    if (env.DB && await isVfsReady(env.DB)) {
+      if (key.endsWith('/')) {
+        const empty = await vfsIsDirEmpty(env.DB, key);
+        if (!empty) {
+          return jsonResponse({ error: '文件夹不为空，无法删除' }, 409);
+        }
+      }
+      const delRes = await vfsDeleteNodes(env.DB, [key], { expandFolders: false });
+      await deletePhysicalBlobsSafely(env.R2_BUCKET, delRes.gcR2Keys, requestId, 'delete.gc');
+      purgeEdgeCache(context, request.url, key);
+      recordAuditLog(context, env, request, {
+        action: 'file.delete',
+        targetKey: key,
+      });
+      return jsonResponse({ success: true, key, message: '删除成功' });
+    }
+
     if (key.endsWith('/')) {
       const listed = await env.R2_BUCKET.list({ prefix: key, limit: 2 });
       const nonPlaceholder = (listed.objects || []).filter(obj => obj.key !== key);
@@ -75,7 +115,6 @@ export async function handleDelete(request, env, context) {
 
 /**
  * POST /api/file?action=batchDelete
- * 批量删除文件与递归删除非空文件夹（单次原子操作，0 额外 Class A list 开销）
  * Body: { keys: string[], expandFolders?: boolean }
  */
 export async function handleBatchDelete(request, env, context) {
@@ -132,9 +171,28 @@ export async function handleBatchDelete(request, env, context) {
       return jsonResponse({ error: '单次批量删除最多支持 1000 个对象，请分批操作' }, 400);
     }
 
-    // 仅在前端未持有全盘虚拟树（超大盘降级模式 expandFolders=true）且包含目录时，由后端展开目录子项
+    // VFS 快速路径：直接通过 D1 展开目录并原子扣减引用，仅物理删除归零 Blob（0 R2 list 开销）
+    if (env.DB && await isVfsReady(env.DB)) {
+      const delRes = await vfsDeleteNodes(env.DB, Array.from(keySet), { expandFolders: true });
+      await deletePhysicalBlobsSafely(env.R2_BUCKET, delRes.gcR2Keys, requestId, 'batchDelete.gc');
+      const affected = delRes.requestedKeys.length > 0 ? delRes.requestedKeys : Array.from(keySet);
+      purgeEdgeCache(context, request.url, affected);
+      recordAuditLog(context, env, request, {
+        action: 'file.batch_delete',
+        targetKey: affected[0] || '',
+        detail: `删除 ${affected.length} 项（回收物理块 ${delRes.gcR2Keys.length} 个）`,
+      });
+      return jsonResponse({
+        success: true,
+        message: `成功批量删除 ${affected.length} 个项目`,
+        deletedCount: affected.length,
+        deletedKeys: affected,
+        reclaimedBlobs: delRes.gcR2Keys.length,
+      });
+    }
+
+    // 降级模式（无 DB）
     if (expandFolders) {
-      // 排序并剔除已被父目录前缀覆盖的嵌套子目录，避免重复 list 浪费子请求预算
       const rawFolders = Array.from(keySet).filter(k => k.endsWith('/')).sort();
       const folderKeys = [];
       for (const fKey of rawFolders) {
@@ -142,7 +200,6 @@ export async function handleBatchDelete(request, env, context) {
           folderKeys.push(fKey);
         }
       }
-      // 16 list + 1 delete + <=24 cache.delete = <=41 < 50（严格守住 Workers Free 子请求上限）
       const MAX_BATCH_DELETE_LIST_CALLS = 16;
       let remainingListCalls = MAX_BATCH_DELETE_LIST_CALLS;
       for (const fKey of folderKeys) {
@@ -170,11 +227,8 @@ export async function handleBatchDelete(request, env, context) {
     }
 
     const validKeys = Array.from(keySet);
-
-    // R2 原生批量原子删除：delete(keys: string[])，单次最高 1000 项，免费且原子执行
     await env.R2_BUCKET.delete(validKeys);
 
-    // 批量去重清理边缘缓存
     purgeEdgeCache(context, request.url, validKeys);
     if (env.DB) {
       await Promise.all([
@@ -196,6 +250,9 @@ export async function handleBatchDelete(request, env, context) {
       deletedKeys: validKeys,
     });
   } catch (err) {
+    if (err && err.status === 413) {
+      return jsonResponse({ error: err.message }, 413);
+    }
     logStructured('error', 'file.batch_delete_failed', {
       requestId,
       error: err instanceof Error ? err.message : String(err),
@@ -206,7 +263,6 @@ export async function handleBatchDelete(request, env, context) {
 
 /**
  * POST /api/file?action=move
- * 移动/重命名文件或文件夹（单次或批量流式复制）
  * Body: { items: [{ from: string, to: string, expandFolder?: boolean }], overwrite?: boolean }
  */
 export async function handleMove(request, env, context) {
@@ -248,7 +304,74 @@ export async function handleMove(request, env, context) {
       return jsonResponse({ error: '单次移动最多支持 500 个项目，请分批操作' }, 400);
     }
 
-    // 若存在降级模式下的未展开文件夹（expandFolder=true），后端自动分页展开（严格限制在安全子请求预算内）
+    // VFS 毫秒级事务路径（0 R2 复制，支持单文件/多文件/整目录一次原子移动）
+    if (env.DB && await isVfsReady(env.DB)) {
+      const normalizedItems = [];
+      for (const item of items) {
+        if (!isPlainObject(item) || typeof item.from !== 'string' || typeof item.to !== 'string') {
+          return jsonResponse({ error: 'items 中包含非法元素' }, 400);
+        }
+        const fromCheck = validateAndNormalizeKey(item.from, { allowDir: true });
+        const toCheck = validateAndNormalizeKey(item.to, { allowDir: true });
+        if (!fromCheck.ok || !toCheck.ok) {
+          return jsonResponse({ error: !fromCheck.ok ? fromCheck.error : toCheck.error }, 400);
+        }
+        normalizedItems.push({ from: fromCheck.key, to: toCheck.key });
+      }
+
+      const vfsRes = await vfsMoveNodes(env.DB, normalizedItems, {
+        allowOverwrite,
+        inferContentType,
+      });
+      if (!vfsRes.ok) {
+        return jsonResponse({ error: vfsRes.error }, vfsRes.status || 400);
+      }
+
+      if (vfsRes.gcR2Keys.length > 0) {
+        await deletePhysicalBlobsSafely(env.R2_BUCKET, vfsRes.gcR2Keys, requestId, 'move.gc');
+      }
+      if (vfsRes.affectedKeys.length > 0) {
+        purgeEdgeCache(context, request.url, vfsRes.affectedKeys);
+      }
+      if (vfsRes.movedMappings.length > 0) {
+        recordAuditLog(context, env, request, {
+          action: 'file.move',
+          targetKey: `${vfsRes.movedMappings[0].from} → ${vfsRes.movedMappings[0].to}`,
+          detail: vfsRes.movedMappings.length > 1 ? `VFS 瞬移共 ${vfsRes.movedMappings.length} 项` : 'VFS 瞬移',
+        });
+      }
+
+      const results = vfsRes.results;
+      const movedCount = results.filter(r => r && r.success).length;
+      const failedCount = results.length - movedCount;
+
+      if (movedCount === 0 && failedCount > 0) {
+        const hasConflict = results.some(r => r && (r.conflict || r.status === 409));
+        const allBadRequest = results.every(r => !r || r.status === 400);
+        const httpStatus = hasConflict ? 409 : (allBadRequest ? 400 : 404);
+        return jsonResponse({
+          success: false,
+          error: results[0]?.error || '移动失败，未找到源对象',
+          movedCount: 0,
+          failedCount,
+          results,
+          vfs: true,
+        }, httpStatus);
+      }
+
+      return jsonResponse({
+        success: true,
+        message: failedCount > 0
+          ? `部分移动成功（成功 ${movedCount} 项，失败 ${failedCount} 项）`
+          : `成功移动/重命名 ${movedCount} 个项目`,
+        movedCount,
+        failedCount,
+        results,
+        vfs: true,
+      });
+    }
+
+    // 非 VFS 降级路径（Preview 无 DB 绑定）
     const expandedItems = [];
     let usedExpandFolder = false;
     for (const item of items) {
@@ -325,7 +448,6 @@ export async function handleMove(request, env, context) {
     const affectedCacheKeys = [];
     const copiedEntries = [];
 
-    // 预校验自包含目录移动、批内重复源/目标路径及交叉互换/链式冲突（无论是否 overwrite 均拒绝以防竞态丢失）
     const seenFromKeys = new Set();
     const seenToKeys = new Set();
     for (const item of validItems) {
@@ -444,7 +566,6 @@ export async function handleMove(request, env, context) {
     try {
       await Promise.all(Array.from({ length: workerCount }, () => moveWorker()));
     } finally {
-      // 确保即便出现未预期异常，已成功复制的源 key 也会批量删除并清理缓存，避免残留双份副本
       if (copiedEntries.length > 0) {
         const destKeySet = new Set(copiedEntries.map(e => e.toKey));
         const keysToDelete = copiedEntries

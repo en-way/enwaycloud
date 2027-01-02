@@ -23,6 +23,8 @@ import {
   hashIpOrRateKey,
   incrementRateLimit,
   clearRateLimit,
+  isVfsReady,
+  resolveVfsObject,
   SHARE_PASSCODE_RE,
 } from '../api/_d1.js';
 import { inferContentType } from '../api/_file/mime.js';
@@ -509,9 +511,18 @@ export async function onRequest(context) {
   const ifRangeHeader = (isPost || hasMaxLimit) ? null : request.headers.get('If-Range');
   let precheckedSize = null;
 
+  let physicalKey = key;
+  if (await isVfsReady(env.DB)) {
+    const vfsObj = await resolveVfsObject(env.DB, key);
+    if (!vfsObj || vfsObj.isDir || !vfsObj.r2Key) {
+      return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。', isHead);
+    }
+    physicalKey = vfsObj.r2Key;
+  }
+
   try {
     if (isHead) {
-      const obj = await env.R2_BUCKET.head(key);
+      const obj = await env.R2_BUCKET.head(physicalKey);
       if (!obj) {
         return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。', true);
       }
@@ -553,7 +564,7 @@ export async function onRequest(context) {
 
     let useRange = Boolean(rangeHeader);
     if (rangeHeader) {
-      const meta = await env.R2_BUCKET.head(key);
+      const meta = await env.R2_BUCKET.head(physicalKey);
       if (!meta) {
         return renderErrorPage(404, '文件不存在', '分享的文件可能已被移动或删除。');
       }
@@ -578,7 +589,7 @@ export async function onRequest(context) {
       }
     }
 
-    const obj = await env.R2_BUCKET.get(key, {
+    const obj = await env.R2_BUCKET.get(physicalKey, {
       range: useRange ? request.headers : undefined,
     });
     if (!obj) {

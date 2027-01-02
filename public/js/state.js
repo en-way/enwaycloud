@@ -3,7 +3,7 @@
  * 全局应用状态、DOM 引用缓存与全盘虚拟树持久化读写
  */
 
-import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20261230_01';
+import { DIR_CACHE_TTL, STORAGE_TREE_KEY, STORAGE_USAGE_KEY } from './config.js?v=20270102_01';
 
 // 清理历史版本遗留在 localStorage 中的明文密码（安全迁移）
 try {
@@ -63,6 +63,7 @@ export const state = {
   uploadPanelCollapsed: false,
   authEpoch:           0,
   fileMeta:            new Map(),
+  vfsEnabled:          false,
 };
 
 export function saveVirtualTreeToStorage() {
@@ -292,10 +293,18 @@ export const dom = {
   indexStatusComplete:     $('index-status-complete'),
   indexStatusCount:        $('index-status-count'),
   indexStatusSize:         $('index-status-size'),
+  indexStatusPhysicalSize: $('index-status-physical-size'),
+  indexStatusSaved:        $('index-status-saved'),
   indexStatusSyncedAt:     $('index-status-synced-at'),
   indexStatusError:        $('index-status-error'),
   btnIndexStatusRefresh:   $('btn-index-status-refresh'),
+  btnVfsHealthScan:        $('btn-vfs-health-scan'),
   btnSyncR2Index:          $('btn-sync-r2-index'),
+  vfsHealthResult:         $('vfs-health-result'),
+  vfsHealthSummary:        $('vfs-health-summary'),
+  vfsHealthActions:        $('vfs-health-actions'),
+  btnVfsCleanupOrphans:    $('btn-vfs-cleanup-orphans'),
+  btnVfsAdoptLegacy:       $('btn-vfs-adopt-legacy'),
   defaultShareTtlGroup:    $('default-share-ttl-group'),
   defaultShareLimitGroup:  $('default-share-limit-group'),
   btnResetShareDefaults:   $('btn-reset-share-defaults'),

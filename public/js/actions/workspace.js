@@ -7,15 +7,15 @@ import {
   API,
   getFileName,
   escapeHtml,
-} from '../config.js?v=20261230_01';
+} from '../config.js?v=20270102_01';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
   isModalVisible,
-} from '../state.js?v=20261230_01';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261230_01';
+} from '../state.js?v=20270102_01';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_01';
 
 let workspaceHandlers = {
   onBeforeOpen: () => {},
@@ -38,6 +38,7 @@ const AUDIT_ACTION_LABELS = {
   'auth.revoke_others':  '下线他端',
   'auth.revoke_all':     '下线全端',
   'file.upload':         '上传文件',
+  'file.instant_upload': '秒传去重',
   'folder.mkdir':        '新建目录',
   'file.delete':         '删除项目',
   'file.batch_delete':   '批量删除',
@@ -46,6 +47,9 @@ const AUDIT_ACTION_LABELS = {
   'share.revoked':       '撤销分享',
   'share.cleanup':       '清理分享',
   'index.synced':        '同步索引',
+  'vfs.health_check':    'VFS 巡检',
+  'vfs.orphan_cleanup':  '孤儿清理',
+  'vfs.legacy_adopted':  '纳管文件',
   'audit.cleared':       '清空日志',
 };
 
@@ -425,6 +429,114 @@ export async function triggerSyncR2Index() {
     isSyncingIndex = false;
     if (dom.btnSyncR2Index) dom.btnSyncR2Index.disabled = false;
   }
+}
+
+// ─── VFS 健康巡检、孤儿 Blob 回收与控制台文件零拷贝纳管 ─────────────────────────
+export async function runVfsHealthScan() {
+  const reqEpoch = state.authEpoch;
+  let cursor = null;
+  let done = false;
+  let rounds = 0;
+  let totalScanned = 0;
+  let totalTracked = 0;
+  let totalInFlight = 0;
+  let orphanTotalBytes = 0;
+  const orphanBlobs = [];
+  const unmanagedLegacy = [];
+  let repairedRefCount = 0;
+  let zeroRefDbBlobs = 0;
+  let expiredMultipartsCleared = 0;
+  let lastStats = null;
+
+  while (!done && rounds < 20) {
+    rounds++;
+    const res = await apiFetch(`${API.meta}?action=vfsHealthCheck`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'scan', cursor }),
+    });
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    totalScanned += Number(data.scannedCount || 0);
+    totalTracked += Number(data.trackedCount || 0);
+    totalInFlight += Number(data.inFlightCount || 0);
+    orphanTotalBytes += Number(data.orphanTotalBytes || 0);
+    if (Array.isArray(data.orphanBlobs)) orphanBlobs.push(...data.orphanBlobs);
+    if (Array.isArray(data.unmanagedLegacy)) unmanagedLegacy.push(...data.unmanagedLegacy);
+    repairedRefCount = Number(data.repairedRefCount || 0);
+    zeroRefDbBlobs = Number(data.zeroRefDbBlobs || 0);
+    expiredMultipartsCleared = Number(data.expiredMultipartsCleared || 0);
+    if (data.stats) lastStats = data.stats;
+    cursor = data.cursor || null;
+    done = Boolean(data.done);
+  }
+
+  return {
+    done,
+    totalScanned,
+    totalTracked,
+    totalInFlight,
+    orphanTotalBytes,
+    orphanBlobs,
+    unmanagedLegacy,
+    repairedRefCount,
+    zeroRefDbBlobs,
+    expiredMultipartsCleared,
+    stats: lastStats,
+  };
+}
+
+export async function runVfsCleanupOrphans(orphanKeys = []) {
+  const reqEpoch = state.authEpoch;
+  let totalDeleted = 0;
+  let totalSkipped = 0;
+  const uniqueKeys = Array.from(new Set(orphanKeys.filter(Boolean)));
+  const batches = uniqueKeys.length > 0 ? [] : [[]];
+  for (let i = 0; i < uniqueKeys.length; i += 500) {
+    batches.push(uniqueKeys.slice(i, i + 500));
+  }
+  for (const keys of batches) {
+    const res = await apiFetch(`${API.meta}?action=vfsHealthCheck`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'cleanupOrphans', keys }),
+    });
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    totalDeleted += Number(data.deletedCount || 0);
+    totalSkipped += Number(data.skippedProtected || 0);
+  }
+  return { deletedCount: totalDeleted, skippedProtected: totalSkipped };
+}
+
+export async function runVfsAdoptLegacy(legacyKeys = []) {
+  const reqEpoch = state.authEpoch;
+  const uniqueKeys = Array.from(new Set(legacyKeys.filter(Boolean)));
+  let totalAdopted = 0;
+  let totalSkipped = 0;
+  for (let i = 0; i < uniqueKeys.length; i += 25) {
+    const keys = uniqueKeys.slice(i, i + 25);
+    const res = await apiFetch(`${API.meta}?action=vfsHealthCheck`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'adoptLegacy', keys }),
+    });
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    totalAdopted += Number(data.adoptedCount || 0);
+    totalSkipped += Number(data.skippedCount || 0);
+  }
+  if (totalAdopted > 0) {
+    workspaceHandlers.onIndexSynced?.({ done: true });
+  }
+  return { adoptedCount: totalAdopted, skippedCount: totalSkipped };
 }
 
 // ─── 一键下线全部设备 ──────────────────────────────────────────────────────────

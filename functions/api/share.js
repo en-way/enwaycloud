@@ -21,7 +21,7 @@ import {
   SHARE_DEFAULT_TTL_SECONDS,
   SHARE_MAX_TTL_SECONDS,
 } from './_utils.js';
-import { SHARE_PASSCODE_RE, recordAuditLog, getIndexedObjectForShare } from './_d1.js';
+import { SHARE_PASSCODE_RE, recordAuditLog, getIndexedObjectForShare, isVfsReady, resolveVfsObject } from './_d1.js';
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 const MIN_TTL_SECONDS = 60;
@@ -225,13 +225,28 @@ async function handleCreateShare(context, request, env, requestId) {
     }
 
     if (!etag) {
-      source = 'r2';
-      const obj = await env.R2_BUCKET.head(key);
-      if (!obj) {
-        return jsonResponse({ error: '文件不存在', key }, 404);
+      let headKey = key;
+      if (await isVfsReady(env.DB)) {
+        const vfsObj = await resolveVfsObject(env.DB, key);
+        if (!vfsObj || vfsObj.isDir || !vfsObj.r2Key) {
+          return jsonResponse({ error: '文件不存在', key }, 404);
+        }
+        if (vfsObj.etag) {
+          etag = formatQuotedEtag(vfsObj.etag);
+          size = vfsObj.size;
+        } else {
+          headKey = vfsObj.r2Key;
+        }
       }
-      etag = formatQuotedEtag(obj.httpEtag || obj.etag || '');
-      size = Number(obj.size ?? 0);
+      if (!etag) {
+        source = 'r2';
+        const obj = await env.R2_BUCKET.head(headKey);
+        if (!obj) {
+          return jsonResponse({ error: '文件不存在', key }, 404);
+        }
+        etag = formatQuotedEtag(obj.httpEtag || obj.etag || '');
+        size = Number(obj.size ?? 0);
+      }
     }
 
     if (!etag) {

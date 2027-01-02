@@ -1,11 +1,11 @@
 /**
  * functions/api/files.js
- * 处理文件目录列表查询（优先读取 D1 objects 索引 0 Class A；首次空库自动从 R2 回填；保留 Edge Cache 与 R2 降级）
+ * 处理文件目录列表查询（VFS 模式下 O(直接子项) 0 Class A 极速查询；兼容老索引与无 DB 降级模式）
  *
  * GET /api/files?prefix=folder/&cursor=xxx
- * GET /api/files?prefix=folder/&recursive=1 // 降级模式下按需递归展开目录文件（供文件夹 ZIP 打包）
- * GET /api/files?all=1                      // 全盘轻量虚拟树索引（D1 索引就绪时 0 Class A，突破 1,000 对象上限）
- * GET /api/files?q=关键词                    // 服务端 D1 全盘搜索（突破 1,000 对象上限）
+ * GET /api/files?prefix=folder/&recursive=1 // 递归展开目录文件（VFS 模式下 0 R2 list 开销）
+ * GET /api/files?all=1                      // 全盘虚拟树索引（VFS 模式下附带逻辑/物理空间统计）
+ * GET /api/files?q=关键词                    // 服务端 D1 全盘搜索
  * GET /api/files?refresh=1                  // 强制穿透 Edge 缓存并刷新
  */
 
@@ -18,9 +18,13 @@ import {
   upsertIndexedObjectsBatch,
   deleteOrphanIndexedObjects,
   markObjectIndexState,
+  vfsListDir,
+  vfsListAll,
+  vfsListRecursive,
+  vfsAdoptLegacyObjects,
 } from './_d1.js';
 
-const MAX_RECURSIVE_PAGES = 3; // 按需递归列表最多扫描 3 页（3000 对象），防止超深目录耗尽子请求配额
+const MAX_RECURSIVE_PAGES = 3;
 
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -59,7 +63,8 @@ export async function onRequestGet(context) {
       ]);
       return jsonResponse({
         query: searchQuery,
-        source: 'd1',
+        source: indexMeta.vfsEnabled ? 'd1-vfs' : 'd1',
+        vfs: indexMeta.vfsEnabled,
         indexComplete: indexMeta.complete,
         folders: [],
         files: searchRes.files,
@@ -68,54 +73,108 @@ export async function onRequestGet(context) {
       }, 200, { 'Cache-Control': 'private, no-cache' });
     }
 
-    // 0.5 D1 文件元数据索引优先路径（0 R2 Class A，强一致，突破 1,000 对象天花板）
-    if (env.DB && !isRecursive && !cursor) {
+    // 0.5 D1 VFS / 元数据索引优先路径（0 R2 Class A，强一致）
+    if (env.DB && !cursor) {
       try {
         const indexMeta = await getObjectIndexMeta(env.DB);
         if (indexMeta.complete) {
-          if (isAll) {
-            const d1Data = await queryAllIndexedObjects(env.DB, 5000);
+          // VFS 模式：O(直接子项) 索引查询 + 0 Class A 递归展开
+          if (indexMeta.vfsEnabled) {
+            if (isAll) {
+              const vfsAll = await vfsListAll(env.DB, 5000);
+              return jsonResponse({
+                all: true,
+                source: 'd1-vfs',
+                vfs: true,
+                objects: vfsAll.objects,
+                totalSize: vfsAll.totalSize,
+                physicalSize: vfsAll.physicalSize,
+                savedBytes: vfsAll.savedBytes,
+                blobCount: vfsAll.blobCount,
+                totalCount: vfsAll.totalCount,
+                indexSyncedAt: indexMeta.syncedAt,
+                truncated: vfsAll.truncated,
+                cursor: null,
+              }, 200, { 'Cache-Control': 'private, no-cache' });
+            }
+            if (isRecursive) {
+              if (!prefix) {
+                return jsonResponse({ error: '递归查询必须指定有效目录前缀' }, 400);
+              }
+              const rec = await vfsListRecursive(env.DB, prefix, 3000);
+              return jsonResponse({
+                prefix,
+                recursive: true,
+                source: 'd1-vfs',
+                vfs: true,
+                files: rec.files,
+                emptyDirs: rec.emptyDirs,
+                totalSize: rec.totalSize,
+                truncated: rec.truncated,
+                cursor: null,
+              }, 200, { 'Cache-Control': 'private, no-cache' });
+            }
+            const dirData = await vfsListDir(env.DB, prefix, limit);
             return jsonResponse({
-              all: true,
-              source: 'd1',
-              objects: d1Data.objects,
-              totalSize: d1Data.totalSize,
-              totalCount: d1Data.totalCount,
+              ...dirData,
+              source: 'd1-vfs',
               indexSyncedAt: indexMeta.syncedAt,
-              truncated: d1Data.truncated,
-              cursor: null,
             }, 200, { 'Cache-Control': 'private, no-cache' });
           }
-          const dirData = await queryIndexedDir(env.DB, prefix, limit);
-          if (!dirData.queryTruncated) {
-            const { queryTruncated: _qt, ...publicDir } = dirData;
-            return jsonResponse({
-              ...publicDir,
-              source: 'd1',
-              indexSyncedAt: indexMeta.syncedAt,
-            }, 200, { 'Cache-Control': 'private, no-cache' });
+
+          // 老版 D1 索引模式（向后兼容未升级 0004 的环境/测试）
+          if (!isRecursive) {
+            if (isAll) {
+              const d1Data = await queryAllIndexedObjects(env.DB, 5000);
+              return jsonResponse({
+                all: true,
+                source: 'd1',
+                vfs: false,
+                objects: d1Data.objects,
+                totalSize: d1Data.totalSize,
+                totalCount: d1Data.totalCount,
+                indexSyncedAt: indexMeta.syncedAt,
+                truncated: d1Data.truncated,
+                cursor: null,
+              }, 200, { 'Cache-Control': 'private, no-cache' });
+            }
+            const dirData = await queryIndexedDir(env.DB, prefix, limit);
+            if (!dirData.queryTruncated) {
+              const { queryTruncated: _qt, ...publicDir } = dirData;
+              return jsonResponse({
+                ...publicDir,
+                source: 'd1',
+                vfs: false,
+                indexSyncedAt: indexMeta.syncedAt,
+              }, 200, { 'Cache-Control': 'private, no-cache' });
+            }
+            logStructured('info', 'files.d1_dir_cap_fallback', { requestId, prefix });
           }
-          // 后代对象超过 5,000 行上限时自动回退 R2 delimiter 查询，确保不遗漏同级目录或文件
-          logStructured('info', 'files.d1_dir_cap_fallback', { requestId, prefix });
         }
 
-        // 首次空库自动无缝回填（仅当整盘 <= 1,000 对象时一次完成；> 1,000 对象提示用户点击「同步 R2」）
-        if (isAll && !indexMeta.complete) {
+        // 首次空库自动无缝回填（整盘 <= 1,000 对象时一次纳管并启用 0 Class A）
+        if (isAll && !isRecursive && !indexMeta.complete) {
           const safeBeforeIso = new Date(Date.now() - 60_000).toISOString();
           const listed = await env.R2_BUCKET.list({ limit: 1000 });
           const rawObjects = listed.objects || [];
-          const objects = rawObjects.map(obj => ({
-            key: obj.key,
-            size: obj.size,
-            uploaded: obj.uploaded ? obj.uploaded.toISOString() : null,
-            etag: obj.etag || null,
-          }));
-          const totalSize = rawObjects.reduce((sum, obj) => sum + (obj.size || 0), 0);
+          const objects = rawObjects
+            .filter(obj => !String(obj.key || '').startsWith('__vfs__/blobs/'))
+            .map(obj => ({
+              key: obj.key,
+              size: obj.size,
+              uploaded: obj.uploaded ? obj.uploaded.toISOString() : null,
+              etag: obj.etag || null,
+            }));
+          const totalSize = objects.reduce((sum, obj) => sum + (obj.size || 0), 0);
           if (!listed.truncated) {
             const syncToken = toBase64Url(crypto.getRandomValues(new Uint8Array(12)));
             const backfillTask = (async () => {
-              await upsertIndexedObjectsBatch(env.DB, rawObjects, syncToken);
-              await deleteOrphanIndexedObjects(env.DB, syncToken, safeBeforeIso);
+              if (indexMeta.vfsEnabled) {
+                await vfsAdoptLegacyObjects(env.DB, rawObjects);
+              } else {
+                await upsertIndexedObjectsBatch(env.DB, rawObjects, syncToken);
+                await deleteOrphanIndexedObjects(env.DB, syncToken, safeBeforeIso);
+              }
               await markObjectIndexState(env.DB, { complete: true, syncedAt: Math.floor(Date.now() / 1000) });
             })().catch(err => {
               logStructured('warn', 'files.d1_backfill_failed', {
@@ -131,7 +190,8 @@ export async function onRequestGet(context) {
           }
           return jsonResponse({
             all: true,
-            source: listed.truncated ? 'r2' : 'r2-backfill',
+            source: listed.truncated ? 'r2' : (indexMeta.vfsEnabled ? 'r2-vfs-backfill' : 'r2-backfill'),
+            vfs: indexMeta.vfsEnabled,
             objects,
             totalSize,
             truncated: listed.truncated || false,
@@ -146,7 +206,7 @@ export async function onRequestGet(context) {
       }
     }
 
-    // 1. Cloudflare Edge CDN 目录缓存检查（严格规范化缓存键，与 purgeEdgeCache 100% 对齐）
+    // 1. Cloudflare Edge CDN 目录缓存检查（降级模式）
     const cache = typeof caches !== 'undefined' ? caches.default : null;
     const isCacheable = Boolean(cache && !cursor && !isRecursive && (isAll || limit === 1000));
     let cacheKey = null;
@@ -170,7 +230,7 @@ export async function onRequestGet(context) {
       } catch (_) {}
     }
 
-    // 2. 策略一：全盘虚拟树扫描模式 (?all=1)
+    // 2. 策略一：全盘虚拟树扫描模式 (?all=1，降级 R2)
     if (isAll) {
       const listed = await env.R2_BUCKET.list({
         cursor,
@@ -188,6 +248,7 @@ export async function onRequestGet(context) {
 
       const resData = {
         all: true,
+        vfs: false,
         objects,
         totalSize,
         truncated: listed.truncated || false,
@@ -205,7 +266,7 @@ export async function onRequestGet(context) {
       return withHeaders(edgeResponse, { 'Cache-Control': 'private, no-cache' });
     }
 
-    // 2.5 策略二：按需递归展开目录文件 (?prefix=folder/&recursive=1，仅降级模式打包下载触发)
+    // 2.5 策略二：按需递归展开目录文件 (?prefix=folder/&recursive=1，降级 R2)
     if (isRecursive) {
       if (!prefix) {
         return jsonResponse({ error: '递归查询必须指定有效目录前缀' }, 400);
@@ -255,6 +316,7 @@ export async function onRequestGet(context) {
       return jsonResponse({
         prefix,
         recursive: true,
+        vfs: false,
         files,
         emptyDirs,
         totalSize,
@@ -263,7 +325,7 @@ export async function onRequestGet(context) {
       }, 200, { 'Cache-Control': 'private, no-cache' });
     }
 
-    // 3. 策略三：按需单目录查询模式 (带 delimiter)
+    // 3. 策略三：按需单目录查询模式 (带 delimiter，降级 R2)
     const listed = await env.R2_BUCKET.list({
       prefix,
       delimiter: '/',
@@ -288,6 +350,7 @@ export async function onRequestGet(context) {
     const resData = {
       folders,
       files,
+      vfs: false,
       truncated: listed.truncated || false,
       cursor: listed.truncated ? (listed.cursor || null) : null,
       prefix,

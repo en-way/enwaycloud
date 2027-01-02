@@ -7,22 +7,25 @@ import {
   API,
   formatSize,
   escapeHtml,
-} from '../config.js?v=20261230_01';
+} from '../config.js?v=20270102_01';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
   isModalVisible,
-} from '../state.js?v=20261230_01';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20261230_01';
+} from '../state.js?v=20270102_01';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_01';
 import {
   loadAuditLogs,
   cancelAuditRequests,
   handleClearAuditLogs,
   triggerSyncR2Index,
   triggerRevokeAllSessions,
-} from './workspace.js?v=20261230_01';
+  runVfsHealthScan,
+  runVfsCleanupOrphans,
+  runVfsAdoptLegacy,
+} from './workspace.js?v=20270102_01';
 
 export const SHARE_DEFAULTS_STORAGE_KEY = 'enwaycloud_share_defaults_v1';
 const ALLOWED_SHARE_TTLS = new Set([3600, 86400, 604800, 2592000]);
@@ -260,6 +263,98 @@ export async function handleRevokeOtherSessions() {
   }
 }
 
+let lastVfsHealthScan = null;
+let isVfsActionBusy = false;
+
+function renderIndexStatusData(data) {
+  const vfsEnabled = Boolean(data.vfsEnabled);
+  state.vfsEnabled = vfsEnabled;
+  if (dom.indexStatusComplete) {
+    dom.indexStatusComplete.textContent = vfsEnabled
+      ? (data.complete ? 'D1 VFS 已启用（秒传 + 瞬移）' : 'D1 VFS 初始化中')
+      : (data.complete ? '经典索引（已启用 0 Class A）' : '未完成（首次扫描自动回填）');
+    dom.indexStatusComplete.classList.toggle('is-ok', Boolean(data.complete || vfsEnabled));
+  }
+  if (dom.indexStatusCount) {
+    dom.indexStatusCount.textContent = vfsEnabled
+      ? `${Number(data.fileCount || 0)} 文件 · ${Number(data.folderCount || 0)} 目录`
+      : `${Number(data.objectCount || 0)} 项`;
+  }
+  const logicalSize = Number(data.totalSize || 0);
+  const physicalSize = Number(data.physicalSize ?? logicalSize);
+  const savedBytes = Number(data.savedBytes ?? Math.max(0, logicalSize - physicalSize));
+  if (dom.indexStatusSize) dom.indexStatusSize.textContent = formatSize(logicalSize);
+  if (dom.indexStatusPhysicalSize) {
+    dom.indexStatusPhysicalSize.textContent = vfsEnabled
+      ? `${formatSize(physicalSize)}（${Number(data.blobCount || 0)} 块）`
+      : formatSize(logicalSize);
+  }
+  if (dom.indexStatusSaved) {
+    if (vfsEnabled && savedBytes > 0 && logicalSize > 0) {
+      const pct = ((savedBytes / logicalSize) * 100).toFixed(1);
+      dom.indexStatusSaved.textContent = `${formatSize(savedBytes)}（省 ${pct}%）`;
+      dom.indexStatusSaved.classList.add('is-ok');
+    } else {
+      dom.indexStatusSaved.textContent = vfsEnabled ? '0 B（暂无重复块）' : '—';
+      dom.indexStatusSaved.classList.remove('is-ok');
+    }
+  }
+  const lastTs = Math.max(Number(data.lastAuditAt || 0), Number(data.syncedAt || 0));
+  if (dom.indexStatusSyncedAt) {
+    dom.indexStatusSyncedAt.textContent = lastTs > 0
+      ? formatSettingsTime(new Date(lastTs * 1000).toISOString())
+      : '尚未巡检';
+  }
+  if (dom.btnVfsHealthScan) dom.btnVfsHealthScan.hidden = !vfsEnabled;
+  if (dom.btnSyncR2Index) dom.btnSyncR2Index.hidden = vfsEnabled;
+}
+
+function renderVfsHealthResult(scan) {
+  lastVfsHealthScan = scan;
+  if (!dom.vfsHealthResult || !dom.vfsHealthSummary) return;
+  if (!scan) {
+    dom.vfsHealthResult.hidden = true;
+    return;
+  }
+  const orphanCount = scan.orphanBlobs.length;
+  const legacyCount = scan.unmanagedLegacy.length;
+  const parts = [
+    `已扫描 R2 共 ${scan.totalScanned} 个对象`,
+    `正常引用 ${scan.totalTracked} 项`,
+    `孤儿 Blob ${orphanCount} 个${orphanCount > 0 ? `（可回收 ${formatSize(scan.orphanTotalBytes)}）` : ''}`,
+    `控制台未纳管 ${legacyCount} 项`,
+  ];
+  if (scan.repairedRefCount > 0) {
+    parts.push(`已自动校准 ${scan.repairedRefCount} 条引用计数`);
+  }
+  if (scan.expiredMultipartsCleared > 0) {
+    parts.push(`已清理 ${scan.expiredMultipartsCleared} 条过期分块记录`);
+  }
+  if (scan.totalInFlight > 0) {
+    parts.push(`${scan.totalInFlight} 项处于 10 分钟上传保护期`);
+  }
+  dom.vfsHealthSummary.textContent = parts.join(' · ');
+  dom.vfsHealthResult.hidden = false;
+
+  const hasOrphans = orphanCount > 0 || scan.zeroRefDbBlobs > 0;
+  const hasLegacy = legacyCount > 0;
+  if (dom.btnVfsCleanupOrphans) {
+    dom.btnVfsCleanupOrphans.hidden = !hasOrphans;
+    dom.btnVfsCleanupOrphans.disabled = isVfsActionBusy;
+    dom.btnVfsCleanupOrphans.textContent = orphanCount > 0
+      ? `清理孤儿 Blob (${orphanCount})`
+      : '清理归零记录';
+  }
+  if (dom.btnVfsAdoptLegacy) {
+    dom.btnVfsAdoptLegacy.hidden = !hasLegacy;
+    dom.btnVfsAdoptLegacy.disabled = isVfsActionBusy;
+    dom.btnVfsAdoptLegacy.textContent = `一键纳管控制台文件 (${legacyCount})`;
+  }
+  if (dom.vfsHealthActions) {
+    dom.vfsHealthActions.hidden = !hasOrphans && !hasLegacy;
+  }
+}
+
 export async function loadIndexStatus() {
   const seq = ++indexStatusRequestSeq;
   const epoch = state.authEpoch;
@@ -269,23 +364,112 @@ export async function loadIndexStatus() {
     if (seq !== indexStatusRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    if (dom.indexStatusComplete) {
-      dom.indexStatusComplete.textContent = data.complete ? '完整（已启用 0 Class A 读取）' : '未完成（首次扫描自动回填）';
-      dom.indexStatusComplete.classList.toggle('is-ok', Boolean(data.complete));
-    }
-    if (dom.indexStatusCount) dom.indexStatusCount.textContent = `${Number(data.objectCount || 0)} 项`;
-    if (dom.indexStatusSize) dom.indexStatusSize.textContent = formatSize(Number(data.totalSize || 0));
-    if (dom.indexStatusSyncedAt) {
-      dom.indexStatusSyncedAt.textContent = data.syncedAt > 0
-        ? formatSettingsTime(new Date(Number(data.syncedAt) * 1000).toISOString())
-        : '尚未手动同步';
-    }
+    renderIndexStatusData(data);
   } catch (err) {
     if (seq !== indexStatusRequestSeq || epoch !== state.authEpoch || dom.app?.hidden) return;
     if (dom.indexStatusError) {
-      dom.indexStatusError.textContent = err?.message || '读取索引状态失败';
+      dom.indexStatusError.textContent = err?.message || '读取存储状态失败';
       dom.indexStatusError.hidden = false;
     }
+  }
+}
+
+async function handleVfsHealthScan() {
+  if (isVfsActionBusy) return;
+  const reqEpoch = state.authEpoch;
+  isVfsActionBusy = true;
+  if (dom.btnVfsHealthScan) {
+    dom.btnVfsHealthScan.disabled = true;
+    dom.btnVfsHealthScan.textContent = '巡检中...';
+  }
+  if (dom.indexStatusError) dom.indexStatusError.hidden = true;
+  try {
+    const scan = await runVfsHealthScan();
+    if (!scan || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    if (scan.stats) renderIndexStatusData(scan.stats);
+    renderVfsHealthResult(scan);
+    auditLoadedOnce = false;
+    const issues = scan.orphanBlobs.length + scan.unmanagedLegacy.length;
+    showToast(
+      issues === 0 ? 'VFS 健康巡检完成：状态完全健康' : `巡检完成：发现 ${scan.orphanBlobs.length} 个孤儿块，${scan.unmanagedLegacy.length} 个未纳管文件`,
+      issues === 0 ? 'success' : 'info',
+      3200
+    );
+  } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    if (dom.indexStatusError) {
+      dom.indexStatusError.textContent = err?.message || 'VFS 健康巡检失败';
+      dom.indexStatusError.hidden = false;
+    }
+    showToast(err?.message || 'VFS 健康巡检失败', 'error');
+  } finally {
+    isVfsActionBusy = false;
+    if (dom.btnVfsHealthScan) {
+      dom.btnVfsHealthScan.disabled = false;
+      dom.btnVfsHealthScan.textContent = '开始健康巡检';
+    }
+    if (lastVfsHealthScan) renderVfsHealthResult(lastVfsHealthScan);
+  }
+}
+
+async function handleVfsCleanupOrphans() {
+  if (isVfsActionBusy || !lastVfsHealthScan) return;
+  const reqEpoch = state.authEpoch;
+  const keys = lastVfsHealthScan.orphanBlobs.map(b => b.key);
+  const confirmed = await showConfirm(
+    '清理无引用孤儿 Blob？',
+    `将从 R2 物理删除 ${keys.length} 个无引用的孤儿 Blob（约 ${formatSize(lastVfsHealthScan.orphanTotalBytes)}），不会影响云盘内任何正常文件。`,
+    { okText: '确认清理', variant: 'danger' }
+  );
+  if (!confirmed || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+
+  isVfsActionBusy = true;
+  if (dom.btnVfsCleanupOrphans) dom.btnVfsCleanupOrphans.disabled = true;
+  try {
+    const res = await runVfsCleanupOrphans(keys);
+    if (!res || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    auditLoadedOnce = false;
+    showToast(`已回收 ${res.deletedCount} 个孤儿 Blob`, 'success');
+    renderVfsHealthResult({
+      ...lastVfsHealthScan,
+      orphanBlobs: [],
+      orphanTotalBytes: 0,
+      zeroRefDbBlobs: 0,
+    });
+    loadIndexStatus();
+  } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    showToast(err?.message || '清理孤儿 Blob 失败', 'error');
+  } finally {
+    isVfsActionBusy = false;
+    if (lastVfsHealthScan) renderVfsHealthResult(lastVfsHealthScan);
+  }
+}
+
+async function handleVfsAdoptLegacy() {
+  if (isVfsActionBusy || !lastVfsHealthScan) return;
+  const reqEpoch = state.authEpoch;
+  const keys = lastVfsHealthScan.unmanagedLegacy.map(f => f.key);
+  if (keys.length === 0) return;
+
+  isVfsActionBusy = true;
+  if (dom.btnVfsAdoptLegacy) dom.btnVfsAdoptLegacy.disabled = true;
+  try {
+    const res = await runVfsAdoptLegacy(keys);
+    if (!res || reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    auditLoadedOnce = false;
+    showToast(`已零拷贝纳管 ${res.adoptedCount} 个文件${res.skippedCount > 0 ? `（跳过同名冲突 ${res.skippedCount} 个）` : ''}`, 'success', 3200);
+    renderVfsHealthResult({
+      ...lastVfsHealthScan,
+      unmanagedLegacy: [],
+    });
+    loadIndexStatus();
+  } catch (err) {
+    if (reqEpoch !== state.authEpoch || dom.app?.hidden) return;
+    showToast(err?.message || '纳管控制台文件失败', 'error');
+  } finally {
+    isVfsActionBusy = false;
+    if (lastVfsHealthScan) renderVfsHealthResult(lastVfsHealthScan);
   }
 }
 
@@ -415,6 +599,9 @@ dom.btnSyncR2Index?.addEventListener('click', async () => {
     loadIndexStatus();
   }
 });
+dom.btnVfsHealthScan?.addEventListener('click', handleVfsHealthScan);
+dom.btnVfsCleanupOrphans?.addEventListener('click', handleVfsCleanupOrphans);
+dom.btnVfsAdoptLegacy?.addEventListener('click', handleVfsAdoptLegacy);
 dom.btnIndexStatusRefresh?.addEventListener('click', loadIndexStatus);
 
 dom.btnRevokeAllSessions?.addEventListener('click', triggerRevokeAllSessions);
@@ -454,8 +641,12 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
     sessionItems = [];
     auditLoadedOnce = false;
     isRevokingOthers = false;
+    isVfsActionBusy = false;
+    lastVfsHealthScan = null;
+    state.vfsEnabled = false;
     kickingJtis.clear();
     if (dom.sessionsList) dom.sessionsList.innerHTML = '';
     if (dom.settingsSessionVersion) dom.settingsSessionVersion.textContent = '—';
+    if (dom.vfsHealthResult) dom.vfsHealthResult.hidden = true;
   });
 }

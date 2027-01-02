@@ -5,27 +5,27 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="description" content="基于 Cloudflare R2 的轻量级个人网页云盘" />
   <title>R2 云盘</title>
-  <link rel="stylesheet" href="/style.css?v=20261230_01" />
-  <link rel="modulepreload" href="/js/config.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/state.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/api.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/cache.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/vendor-loader.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/ui.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/preview.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/upload.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/actions/mobile.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/actions/zip.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/actions/share.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/actions/workspace.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/actions/settings.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/actions.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/preview/security.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/preview/session.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/preview/pdf.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/preview/image.js?v=20261230_01" />
-  <link rel="modulepreload" href="/js/preview/docs.js?v=20261230_01" />
+  <link rel="stylesheet" href="/style.css?v=20270102_01" />
+  <link rel="modulepreload" href="/js/config.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/state.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/api.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/cache.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/vendor-loader.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/ui.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/preview.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/upload.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/actions/mobile.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/actions/zip.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/actions/share-manager.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/actions/share.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/actions/workspace.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/actions/settings.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/actions.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/preview/security.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/preview/session.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/preview/pdf.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/preview/image.js?v=20270102_01" />
+  <link rel="modulepreload" href="/js/preview/docs.js?v=20270102_01" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📁</text></svg>" />
 </head>
 <body>
@@ -1028,32 +1028,48 @@
       <section id="settings-panel-storage" class="settings-panel" role="tabpanel" aria-labelledby="tab-settings-storage" hidden>
         <div class="settings-index-grid">
           <div class="settings-stat-card">
-            <span class="settings-stat-label">索引状态</span>
+            <span class="settings-stat-label">存储引擎</span>
             <span id="index-status-complete" class="settings-stat-value">—</span>
           </div>
           <div class="settings-stat-card">
-            <span class="settings-stat-label">已索引对象数</span>
+            <span class="settings-stat-label">逻辑节点</span>
             <span id="index-status-count" class="settings-stat-value">—</span>
           </div>
           <div class="settings-stat-card">
-            <span class="settings-stat-label">对象总大小</span>
+            <span class="settings-stat-label">逻辑总占用</span>
             <span id="index-status-size" class="settings-stat-value">—</span>
           </div>
           <div class="settings-stat-card">
-            <span class="settings-stat-label">最近同步时间</span>
+            <span class="settings-stat-label">R2 物理占用</span>
+            <span id="index-status-physical-size" class="settings-stat-value">—</span>
+          </div>
+          <div class="settings-stat-card">
+            <span class="settings-stat-label">去重节省空间</span>
+            <span id="index-status-saved" class="settings-stat-value">—</span>
+          </div>
+          <div class="settings-stat-card">
+            <span class="settings-stat-label">最近巡检时间</span>
             <span id="index-status-synced-at" class="settings-stat-value">—</span>
           </div>
         </div>
         <p id="index-status-error" class="error-text" role="alert" hidden></p>
         <div class="settings-card-section">
           <div class="settings-section-header">
-            <h3 class="settings-section-title">校准 R2 → D1 文件索引</h3>
+            <h3 class="settings-section-title">VFS 健康巡检与孤儿清理</h3>
             <div class="share-manager-toolbar-actions">
               <button type="button" id="btn-index-status-refresh" class="btn btn-secondary btn-xs">刷新状态</button>
-              <button type="button" id="btn-sync-r2-index" class="btn btn-primary btn-xs">立即同步 R2</button>
+              <button type="button" id="btn-vfs-health-scan" class="btn btn-primary btn-xs">开始健康巡检</button>
+              <button type="button" id="btn-sync-r2-index" class="btn btn-secondary btn-xs" hidden>立即同步 R2</button>
             </div>
           </div>
-          <p class="settings-section-desc">网页端上传、移动和删除会自动更新 D1 索引；若曾在 Cloudflare R2 控制台直接修改文件，请点击「立即同步 R2」执行增量校准并清理孤儿记录。</p>
+          <p class="settings-section-desc">扫描 R2 与 D1 VFS 映射一致性：自动校准引用计数、检测超过 10 分钟保护期的无引用孤儿 Blob 以回收空间，并支持将 Cloudflare R2 控制台手动上传的文件零拷贝纳管到云盘（不覆盖已有文件）。</p>
+          <div id="vfs-health-result" class="vfs-health-result" hidden>
+            <p id="vfs-health-summary" class="vfs-health-summary"></p>
+            <div id="vfs-health-actions" class="vfs-health-actions" hidden>
+              <button type="button" id="btn-vfs-cleanup-orphans" class="btn btn-danger-ghost btn-xs" hidden>清理孤儿 Blob</button>
+              <button type="button" id="btn-vfs-adopt-legacy" class="btn btn-secondary btn-xs" hidden>一键纳管控制台文件</button>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1136,6 +1152,6 @@
   ═══════════════════════════════════════════════ -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/app.js?v=20261230_01"></script>
+  <script type="module" src="/app.js?v=20270102_01"></script>
 </body>
 </html>
