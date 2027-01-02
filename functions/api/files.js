@@ -14,6 +14,7 @@ import {
   getObjectIndexMeta,
   queryAllIndexedObjects,
   queryIndexedDir,
+  normalizeSearchTypeFilter,
   searchIndexedObjects,
   upsertIndexedObjectsBatch,
   deleteOrphanIndexedObjects,
@@ -52,20 +53,30 @@ export async function onRequestGet(context) {
     const cursor = url.searchParams.get('cursor') || undefined;
     const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '1000', 10) || 1000, 1), 1000);
 
-    // 0. 服务端 D1 全盘搜索 (?q=)
+    // 0. 服务端 D1 全盘深度搜索 (?q=，同时匹配文件名路径与备注，支持 starred / type 过滤)
     if (searchQuery) {
       if (!env.DB) {
         return jsonResponse({ error: 'D1 数据库绑定 (DB) 未配置，暂不支持服务端搜索' }, 503);
       }
+      const starredOnly = url.searchParams.get('starred') === '1';
+      const typeFilter = normalizeSearchTypeFilter(url.searchParams.get('type') || 'all');
+      const searchLimit = Math.min(Math.max(parseInt(url.searchParams.get('limit') || '200', 10) || 200, 1), 500);
       const [indexMeta, searchRes] = await Promise.all([
         getObjectIndexMeta(env.DB),
-        searchIndexedObjects(env.DB, searchQuery, 200),
+        searchIndexedObjects(env.DB, searchQuery, {
+          limit: searchLimit,
+          starredOnly,
+          type: typeFilter,
+        }),
       ]);
       return jsonResponse({
         query: searchQuery,
+        type: typeFilter,
+        starred: starredOnly || typeFilter === 'starred',
         source: indexMeta.vfsEnabled ? 'd1-vfs' : 'd1',
         vfs: indexMeta.vfsEnabled,
         indexComplete: indexMeta.complete,
+        matchedFields: ['name', 'note'],
         folders: [],
         files: searchRes.files,
         truncated: searchRes.truncated,

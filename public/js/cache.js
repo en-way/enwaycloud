@@ -17,8 +17,8 @@ import {
   formatSize,
   getFileCategory,
   escapeHtml,
-} from './config.js?v=20270102_01';
-import { state, dom, saveVirtualTreeToStorage } from './state.js?v=20270102_01';
+} from './config.js?v=20270102_02';
+import { state, dom, saveVirtualTreeToStorage } from './state.js?v=20270102_02';
 
 const STORAGE_CATEGORIES = [
   { key: 'image',   label: '图片',   color: '#34C759' },
@@ -533,6 +533,9 @@ export function optimisticRemoveItems(keys) {
 
   state.files = state.files.filter(f => !isRemoved(f.key));
   state.folders = state.folders.filter(f => !isRemoved(f));
+  if (Array.isArray(state.serverSearch?.files)) {
+    state.serverSearch.files = state.serverSearch.files.filter(f => !isRemoved(f.key));
+  }
 
   if (state.allObjects) {
     state.allObjects = state.allObjects.filter(o => !isRemoved(o.key));
@@ -683,6 +686,18 @@ export function optimisticMoveItems(mappings) {
       const target = state.allObjects.find(o => o.key === m.from);
       if (target) {
         target.key = m.to;
+      }
+    }
+    if (Array.isArray(state.serverSearch?.files)) {
+      if (m.isFolder && !m.exactOnly) {
+        state.serverSearch.files.forEach(obj => {
+          if (obj?.key && obj.key.startsWith(m.from)) {
+            obj.key = m.to + obj.key.slice(m.from.length);
+          }
+        });
+      } else {
+        const hit = state.serverSearch.files.find(o => o?.key === m.from);
+        if (hit) hit.key = m.to;
       }
     }
   }

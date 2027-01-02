@@ -3,8 +3,8 @@
  * <= 50 MB 自动 SHA-256 摘要计算与 D1 VFS 秒传握手客户端
  */
 
-import { API } from '../config.js?v=20270102_01';
-import { apiFetch } from '../api.js?v=20270102_01';
+import { API } from '../config.js?v=20270102_02';
+import { apiFetch } from '../api.js?v=20270102_02';
 
 export const DEDUP_HASH_MAX_BYTES = 50 * 1024 * 1024; // 50 MB 自动去重秒传上限
 

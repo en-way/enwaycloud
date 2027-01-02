@@ -3,7 +3,7 @@
  * Multipart 分块断点续传指纹与 localStorage 持久化管理
  */
 
-import { STORAGE_MULTIPART_KEY } from '../config.js?v=20270102_01';
+import { STORAGE_MULTIPART_KEY } from '../config.js?v=20270102_02';
 
 const RESUME_MAX_AGE_MS = 6 * 24 * 60 * 60 * 1000; // 6 天（略小于 R2 默认 7 天未完成分块过期）
 const RESUME_MAX_ENTRIES = 30;

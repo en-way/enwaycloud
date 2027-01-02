@@ -3,16 +3,16 @@
  * 手机端 FAB 快捷菜单与单项 Bottom Sheet 控制
  */
 
-import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20270102_01';
+import { formatSize, formatDate, getFileName, getFileType, renderFileBadge } from '../config.js?v=20270102_02';
 import {
   state,
   dom,
   syncBodyScrollLock,
   activateFocusTrap,
   deactivateFocusTrap,
-} from '../state.js?v=20270102_01';
-import { getFolderStats } from '../cache.js?v=20270102_01';
-import { formatFolderMeta } from '../ui.js?v=20270102_01';
+} from '../state.js?v=20270102_02';
+import { getFolderStats } from '../cache.js?v=20270102_02';
+import { formatFolderMeta } from '../ui.js?v=20270102_02';
 
 let mobileHandlers = {
   onOpenMkdir: () => {},
@@ -132,7 +132,11 @@ export function openRowSheet(entry) {
     }
   }
   if (dom.sheetBtnShare) {
-    dom.sheetBtnShare.hidden = isFolder;
+    dom.sheetBtnShare.hidden = false;
+    const shareLabel = dom.sheetBtnShare.querySelector('span');
+    if (shareLabel) {
+      shareLabel.textContent = isFolder ? '分享文件夹' : '分享下载链接';
+    }
   }
   if (dom.sheetBtnStar) {
     dom.sheetBtnStar.hidden = isFolder;

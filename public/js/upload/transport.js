@@ -7,14 +7,14 @@ import {
   API,
   CHUNK_SIZE,
   MAX_CONCURRENT_CHUNKS,
-} from '../config.js?v=20270102_01';
-import { apiFetch, showToast } from '../api.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
+import { apiFetch, showToast } from '../api.js?v=20270102_02';
 import {
   buildResumeFingerprint,
   loadMultipartResumeMap,
   saveMultipartResumeEntry,
   removeMultipartResumeEntry,
-} from './resume.js?v=20270102_01';
+} from './resume.js?v=20270102_02';
 
 const MAX_CHUNK_RETRIES = 2;
 

@@ -3,7 +3,7 @@
  * 上传路径校验、相对路径规范化、粘贴自动命名与递归拖拽目录收集
  */
 
-import { showToast } from '../api.js?v=20270102_01';
+import { showToast } from '../api.js?v=20270102_02';
 
 const MAX_KEY_BYTES = 1024;
 const MAX_DROP_FILES = 2000;

@@ -7,15 +7,15 @@ import {
   API,
   getFileName,
   escapeHtml,
-} from '../config.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
 import {
   state,
   dom,
   openOverlayModal,
   closeOverlayModal,
   isModalVisible,
-} from '../state.js?v=20270102_01';
-import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_01';
+} from '../state.js?v=20270102_02';
+import { apiFetch, showToast, showConfirm } from '../api.js?v=20270102_02';
 
 let workspaceHandlers = {
   onBeforeOpen: () => {},

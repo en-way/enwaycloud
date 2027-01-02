@@ -14,28 +14,28 @@ import {
   escapeHtml,
   renderSvgIcon,
   renderFileBadge,
-} from './config.js?v=20270102_01';
-import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20270102_01';
-import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20270102_01';
-import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20270102_01';
-import { removeFileMetaEntries } from './actions/workspace.js?v=20270102_01';
-import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20270102_01';
-import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20270102_01';
+} from './config.js?v=20270102_02';
+import { state, dom, closeOverlayModal, openOverlayModal, isModalVisible } from './state.js?v=20270102_02';
+import { apiFetch, buildMediaUrl, downloadFile, showToast, showConfirm } from './api.js?v=20270102_02';
+import { getTextCache, setTextCache, optimisticRemoveItems } from './cache.js?v=20270102_02';
+import { removeFileMetaEntries } from './actions/workspace.js?v=20270102_02';
+import { loadScript, loadHeicToModule } from './vendor-loader.js?v=20270102_02';
+import { readZipEntryWithLimit, sanitizeDocxContainer } from './preview/security.js?v=20270102_02';
 import {
   previewSession,
   runPreviewCleanup,
   cancelHeicPrefetch,
   isPreviewSessionActive,
   renderPreviewFallback,
-} from './preview/session.js?v=20270102_01';
-import { renderPdfPreview } from './preview/pdf.js?v=20270102_01';
-import { renderImageGallery } from './preview/image.js?v=20270102_01';
+} from './preview/session.js?v=20270102_02';
+import { renderPdfPreview } from './preview/pdf.js?v=20270102_02';
+import { renderImageGallery } from './preview/image.js?v=20270102_02';
 import {
   renderDocxPreview,
   renderExcelPreview,
   renderZipPreview,
   renderTextPreview,
-} from './preview/docs.js?v=20270102_01';
+} from './preview/docs.js?v=20270102_02';
 
 export { loadScript, loadHeicToModule, readZipEntryWithLimit, sanitizeDocxContainer };
 

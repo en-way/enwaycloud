@@ -21,12 +21,20 @@ import {
   SHARE_DEFAULT_TTL_SECONDS,
   SHARE_MAX_TTL_SECONDS,
 } from './_utils.js';
-import { SHARE_PASSCODE_RE, recordAuditLog, getIndexedObjectForShare, isVfsReady, resolveVfsObject } from './_d1.js';
+import {
+  SHARE_PASSCODE_RE,
+  recordAuditLog,
+  getIndexedObjectForShare,
+  isVfsReady,
+  resolveVfsObject,
+  nextPrefixUpperBound,
+} from './_d1.js';
 
 const MAX_JSON_BODY_BYTES = 16 * 1024;
 const MIN_TTL_SECONDS = 60;
 const MAX_DOWNLOAD_LIMIT = 1000;
 const LIST_LIMIT = 200;
+const DIR_SHARE_ETAG_SENTINEL = 'dir:v1';
 
 function toIsoFromSec(sec) {
   if (sec === null || sec === undefined) return null;
@@ -54,9 +62,14 @@ async function handleListShares(request, env, requestId) {
   const nowSec = Math.floor(Date.now() / 1000);
   const origin = new URL(request.url).origin;
   try {
+    const vfsActive = await isVfsReady(env.DB);
+    const selectCols = vfsActive
+      ? `id, token, object_key, file_size, ttl_seconds, created_at, expires_at, revoked_at,
+         download_count, last_downloaded_at, max_downloads, passcode_hash, revoke_reason, is_dir`
+      : `id, token, object_key, file_size, ttl_seconds, created_at, expires_at, revoked_at,
+         download_count, last_downloaded_at, max_downloads, passcode_hash, revoke_reason`;
     const rowsRes = await env.DB.prepare(
-      `SELECT id, token, object_key, file_size, ttl_seconds, created_at, expires_at, revoked_at,
-              download_count, last_downloaded_at, max_downloads, passcode_hash, revoke_reason
+      `SELECT ${selectCols}
        FROM share_links
        ORDER BY created_at DESC
        LIMIT ?`
@@ -72,9 +85,11 @@ async function handleListShares(request, env, requestId) {
     const shares = rows.map((row) => {
       const status = computeShareStatus(row, nowSec);
       const sharePath = `/s/${row.token}`;
+      const isDir = Number(row.is_dir ?? 0) === 1 || String(row.object_key || '').endsWith('/');
       return {
         id: row.id,
         key: row.object_key,
+        isDir,
         size: Number(row.file_size ?? 0),
         ttlSeconds: Number(row.ttl_seconds ?? 0),
         createdAt: toIsoFromSec(row.created_at),
@@ -167,11 +182,12 @@ async function handleCreateShare(context, request, env, requestId) {
     return jsonResponse({ error: '请求体必须为 JSON 对象' }, 400);
   }
 
-  const keyCheck = validateAndNormalizeKey(body.key, { allowDir: false });
+  const keyCheck = validateAndNormalizeKey(body.key, { allowDir: true });
   if (!keyCheck.ok) {
     return jsonResponse({ error: keyCheck.error }, 400);
   }
   const key = keyCheck.key;
+  const isDir = key.endsWith('/');
 
   let ttlSeconds = SHARE_DEFAULT_TTL_SECONDS;
   if (body.ttlSeconds !== undefined && body.ttlSeconds !== null) {
@@ -218,50 +234,78 @@ async function handleCreateShare(context, request, env, requestId) {
     let size = 0;
     let source = 'd1';
 
-    const indexed = await getIndexedObjectForShare(env.DB, key).catch(() => null);
-    if (indexed && indexed.indexComplete && indexed.found && !indexed.isDir && indexed.etag) {
-      etag = formatQuotedEtag(indexed.etag);
-      size = indexed.size;
-    }
-
-    if (!etag) {
-      let headKey = key;
-      if (await isVfsReady(env.DB)) {
-        const vfsObj = await resolveVfsObject(env.DB, key);
-        if (!vfsObj || vfsObj.isDir || !vfsObj.r2Key) {
-          return jsonResponse({ error: '文件不存在', key }, 404);
-        }
-        if (vfsObj.etag) {
-          etag = formatQuotedEtag(vfsObj.etag);
-          size = vfsObj.size;
-        } else {
-          headKey = vfsObj.r2Key;
-        }
+    if (isDir) {
+      if (!(await isVfsReady(env.DB))) {
+        return jsonResponse({ error: '当前环境尚未启用 D1 VFS，暂不支持文件夹分享' }, 400);
       }
+      const dirRow = await env.DB.prepare(
+        'SELECT key, is_dir FROM objects WHERE key = ? AND is_dir = 1'
+      ).bind(key).first();
+      if (!dirRow) {
+        return jsonResponse({ error: '文件夹不存在', key }, 404);
+      }
+      const upper = nextPrefixUpperBound(key);
+      const sumRow = await env.DB.prepare(
+        'SELECT COALESCE(SUM(size), 0) AS total_size FROM objects WHERE is_dir = 0 AND key >= ? AND key < ?'
+      ).bind(key, upper).first();
+      size = Number(sumRow?.total_size ?? 0);
+      etag = DIR_SHARE_ETAG_SENTINEL;
+      source = 'd1-vfs';
+    } else {
+      const indexed = await getIndexedObjectForShare(env.DB, key).catch(() => null);
+      if (indexed && indexed.indexComplete && indexed.found && !indexed.isDir && indexed.etag) {
+        etag = formatQuotedEtag(indexed.etag);
+        size = indexed.size;
+      }
+
       if (!etag) {
-        source = 'r2';
-        const obj = await env.R2_BUCKET.head(headKey);
-        if (!obj) {
-          return jsonResponse({ error: '文件不存在', key }, 404);
+        let headKey = key;
+        if (await isVfsReady(env.DB)) {
+          const vfsObj = await resolveVfsObject(env.DB, key);
+          if (!vfsObj || vfsObj.isDir || !vfsObj.r2Key) {
+            return jsonResponse({ error: '文件不存在', key }, 404);
+          }
+          if (vfsObj.etag) {
+            etag = formatQuotedEtag(vfsObj.etag);
+            size = vfsObj.size;
+          } else {
+            headKey = vfsObj.r2Key;
+          }
         }
-        etag = formatQuotedEtag(obj.httpEtag || obj.etag || '');
-        size = Number(obj.size ?? 0);
+        if (!etag) {
+          source = 'r2';
+          const obj = await env.R2_BUCKET.head(headKey);
+          if (!obj) {
+            return jsonResponse({ error: '文件不存在', key }, 404);
+          }
+          etag = formatQuotedEtag(obj.httpEtag || obj.etag || '');
+          size = Number(obj.size ?? 0);
+        }
       }
-    }
 
-    if (!etag) {
-      return jsonResponse({ error: '无法读取文件版本标识 (ETag)，暂不支持分享' }, 500);
+      if (!etag) {
+        return jsonResponse({ error: '无法读取文件版本标识 (ETag)，暂不支持分享' }, 500);
+      }
     }
 
     const { token, exp, id } = await signShareToken({ key, etag }, env, ttlSeconds);
     const createdAt = Math.min(Math.floor(Date.now() / 1000), exp);
 
-    await env.DB.prepare(
-      `INSERT INTO share_links
-         (id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at,
-          revoked_at, download_count, last_downloaded_at, max_downloads, passcode_hash, passcode_salt, revoke_reason)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?, ?, NULL)`
-    ).bind(id, token, key, etag, size, ttlSeconds, createdAt, exp, maxDownloads, passcodeHash, passcodeSalt).run();
+    if (isDir) {
+      await env.DB.prepare(
+        `INSERT INTO share_links
+           (id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at,
+            revoked_at, download_count, last_downloaded_at, max_downloads, passcode_hash, passcode_salt, revoke_reason, is_dir)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?, ?, NULL, 1)`
+      ).bind(id, token, key, etag, size, ttlSeconds, createdAt, exp, maxDownloads, passcodeHash, passcodeSalt).run();
+    } else {
+      await env.DB.prepare(
+        `INSERT INTO share_links
+           (id, token, object_key, etag, file_size, ttl_seconds, created_at, expires_at,
+            revoked_at, download_count, last_downloaded_at, max_downloads, passcode_hash, passcode_salt, revoke_reason)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, NULL, ?, ?, ?, NULL)`
+      ).bind(id, token, key, etag, size, ttlSeconds, createdAt, exp, maxDownloads, passcodeHash, passcodeSalt).run();
+    }
 
     const origin = new URL(request.url).origin;
     const sharePath = `/s/${token}`;
@@ -270,6 +314,7 @@ async function handleCreateShare(context, request, env, requestId) {
       requestId,
       id,
       key,
+      isDir,
       ttlSeconds,
       exp,
       maxDownloads,
@@ -279,13 +324,14 @@ async function handleCreateShare(context, request, env, requestId) {
     recordAuditLog(context, env, request, {
       action: 'share.created',
       targetKey: key,
-      detail: `有效期 ${Math.round(ttlSeconds / 3600)}h${maxDownloads ? ` · 限 ${maxDownloads} 次` : ''}${passcodeHash ? ' · 提取码' : ''}`,
+      detail: `${isDir ? '文件夹 · ' : ''}有效期 ${Math.round(ttlSeconds / 3600)}h${maxDownloads ? ` · 限 ${maxDownloads} 次` : ''}${passcodeHash ? ' · 提取码' : ''}`,
     });
 
     return jsonResponse({
       success: true,
       id,
       key,
+      isDir,
       size,
       etag,
       ttlSeconds,

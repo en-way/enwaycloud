@@ -11,21 +11,22 @@ import {
   isThumbnailSupported,
   escapeHtml,
   renderFileBadge,
-} from '../config.js?v=20270102_01';
-import { state, dom } from '../state.js?v=20270102_01';
-import { buildMediaUrl } from '../api.js?v=20270102_01';
-import { getFolderStats } from '../cache.js?v=20270102_01';
-import { formatFolderMeta, syncEmptyHintCopy } from './filter.js?v=20270102_01';
-import { ROW_ACTION_ICONS } from './list-view.js?v=20270102_01';
+} from '../config.js?v=20270102_02';
+import { state, dom } from '../state.js?v=20270102_02';
+import { buildMediaUrl } from '../api.js?v=20270102_02';
+import { getFolderStats } from '../cache.js?v=20270102_02';
+import { formatFolderMeta, syncEmptyHintCopy, isNoteMatchedByQuery } from './filter.js?v=20270102_02';
+import { ROW_ACTION_ICONS } from './list-view.js?v=20270102_02';
 
 function buildGridActionsHtml(isFolder, isStarred = false) {
   const downloadLabel = isFolder ? '打包下载文件夹 (.zip)' : '下载';
+  const shareLabel = isFolder ? '分享文件夹' : '分享下载链接';
   return `
     <div class="grid-card-actions">
       <div class="grid-hover-actions">
         <button type="button" class="row-action-btn" data-item-action="download" title="${downloadLabel}" aria-label="${downloadLabel}">${ROW_ACTION_ICONS.download}</button>
         ${isFolder ? '' : `<button type="button" class="row-action-btn ${isStarred ? 'is-starred' : ''}" data-item-action="star" title="${isStarred ? '取消收藏' : '收藏星标'}" aria-label="${isStarred ? '取消收藏' : '收藏星标'}">${isStarred ? ROW_ACTION_ICONS.starFilled : ROW_ACTION_ICONS.star}</button>`}
-        ${isFolder ? '' : `<button type="button" class="row-action-btn" data-item-action="share" title="分享下载链接" aria-label="分享下载链接">${ROW_ACTION_ICONS.share}</button>`}
+        <button type="button" class="row-action-btn" data-item-action="share" title="${shareLabel}" aria-label="${shareLabel}">${ROW_ACTION_ICONS.share}</button>
         <button type="button" class="row-action-btn" data-item-action="sheet" title="更多操作" aria-label="更多操作">${ROW_ACTION_ICONS.more}</button>
       </div>
       <button type="button" class="grid-more-btn" data-item-action="sheet" aria-label="更多操作" title="更多操作">
@@ -81,8 +82,9 @@ export function renderGridView(folders, files, isFiltered, shouldAnimate, render
     const type = getFileType(file.key);
     const isSelected = state.selectedKeys.has(file.key);
     const fMeta = state.fileMeta instanceof Map ? state.fileMeta.get(file.key) : null;
-    const isStarred = Boolean(fMeta?.starred);
-    const noteText = fMeta?.note || '';
+    const isStarred = Boolean(fMeta ? fMeta.starred : file.starred);
+    const noteText = (fMeta && typeof fMeta.note === 'string') ? fMeta.note : String(file.note || '');
+    const isNoteMatch = Boolean(noteText && (file.matchedNote || isNoteMatchedByQuery(noteText, state.searchQuery)));
     renderedItemMap.set(file.key, { isFolder: false, key: file.key, file });
 
     const showThumb = isThumbnailSupported(file.key, file.size);
@@ -131,7 +133,7 @@ export function renderGridView(folders, files, isFiltered, shouldAnimate, render
         ${isStarred ? '<span class="file-star-dot" title="已收藏" aria-label="已收藏">★</span>' : ''}
       </div>
       <span class="grid-item-sub">${subText}</span>
-      ${noteText ? `<span class="grid-item-note" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}`;
+      ${noteText ? `<span class="grid-item-note ${isNoteMatch ? 'is-match' : ''}" title="${escapeHtml(noteText)}">📝 ${escapeHtml(noteText)}</span>` : ''}`;
 
     frag.appendChild(item);
   });

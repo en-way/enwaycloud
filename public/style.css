@@ -1214,6 +1214,16 @@ th.sorted-desc .sort-icon {
   text-overflow: ellipsis;
 }
 
+.file-note-chip.is-match {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 122, 255, 0.10);
+  color: var(--accent);
+  font-weight: 500;
+}
+
 /* 行内 Hover 快捷操作（桌面）& 更多按钮（手机） */
 .row-actions-wrap {
   display: inline-flex;
@@ -1496,6 +1506,14 @@ th.sorted-desc .sort-icon {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.grid-item-note.is-match {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 122, 255, 0.10);
+  color: var(--accent);
+  font-weight: 500;
 }
 
 /* ─── 10. 空状态、Shimmer 骨架屏与交错渐入 ───────────────────────────────────── */
@@ -4321,6 +4339,16 @@ body.has-selection .fab-add {
   font-weight: 600;
   background: rgba(0, 122, 255, 0.10);
   color: var(--accent);
+}
+
+.share-dir-pill {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
 }
 
 .share-passcode-row {
